@@ -8,7 +8,7 @@ from aiohttp import ClientResponseError
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import AuthenticationError
+from .exceptions import AudiConnectError, AuthenticationError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,14 +80,34 @@ class AudiVehicleClient:
             )
         vins = json.loads(rsptxt)
 
-        if "errors" in vins:
-            raise AuthenticationError(f"GraphQL API returned errors: {vins['errors']}")
-        if "data" not in vins or vins["data"] is None:
-            raise AuthenticationError("No data in API response")
-        if vins["data"].get("userVehicles") is None:
-            raise AuthenticationError("No vehicle data - possible authentication issue")
+        data = vins.get("data") if isinstance(vins, dict) else None
+        vehicles = data.get("userVehicles") if isinstance(data, dict) else None
+        errors = vins.get("errors", []) if isinstance(vins, dict) else []
+        if not isinstance(errors, list) or any(not isinstance(e, dict) for e in errors):
+            raise AudiConnectError("Malformed GraphQL error response; session retained.")
+        if any((e.get("extensions") or {}).get("code") in
+               {"UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN"} for e in errors):
+            raise AuthenticationError("GraphQL rejected vehicle-list authorization.")
+        if not isinstance(vehicles, list) or any(
+            not isinstance(v, dict) or not isinstance(v.get("vin"), str) or not v["vin"].strip()
+            for v in vehicles
+        ):
+            raise AudiConnectError("No usable vehicle list in GraphQL response; session retained.")
+        if errors:
+            # Audi can return usable VINs alongside failures in optional model
+            # metadata. Do not refresh/re-login for this backend enrichment error.
+            def optional_metadata_error(error):
+                path = error.get("path")
+                return (isinstance(path, list) and len(path) >= 3
+                        and path[0] == "userVehicles" and type(path[1]) is int
+                        and 0 <= path[1] < len(vehicles)
+                        and path[2] in {"mappingVin", "vehicle"}
+                        and (error.get("extensions") or {}).get("code") == "INTERNAL_SERVER_ERROR")
 
-        return vins["data"]["userVehicles"]
+            if not all(optional_metadata_error(error) for error in errors):
+                raise AudiConnectError("GraphQL vehicle list is incomplete; session retained.")
+            _LOGGER.warning("Audi returned partial vehicle metadata; using the available vehicle list.")
+        return vehicles
 
     async def get_stored_vehicle_data(self, vin: str) -> dict:
         """Fetch selective vehicle status data from CARIAD API."""

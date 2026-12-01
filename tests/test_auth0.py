@@ -270,3 +270,41 @@ def test_server_honors_restored_auth0_age_and_short_lifetime(tmp_path):
     auth._tokens_saved_at = time.time() - 350
     auth._state.bearer_token['expires_in'] = 600
     assert client._needs_refresh()
+
+
+@pytest.mark.asyncio
+async def test_partial_graphql_metadata_keeps_session_and_constructs_vehicle(tmp_path):
+    from audi_connect.vehicle import AudiVehicle
+    path = tmp_path / 'tokens.json'
+    store = TokenStore(str(path))
+    store.save(state())
+    body = {
+        'data': {'userVehicles': [{'vin': 'TESTVIN', 'mappingVin': None, 'vehicle': {'core': None, 'media': None}}]},
+        'errors': [{'message': 'PRIVATE_PROVIDER_MESSAGE', 'path': ['userVehicles', 0, field],
+                    'extensions': {'code': 'INTERNAL_SERVER_ERROR'}} for field in ('vehicle', 'mappingVin')],
+    }
+    async with mock_http() as (session, http):
+        http.post(GRAPHQL, payload=body)
+        auth = AudiAuth(AudiAPI(session), 'BE', token_store=store)
+        vehicles = await auth.login('', '')
+        vehicle = AudiVehicle(auth, vehicles[0])
+        assert vehicle.vin == 'TESTVIN'
+        assert vehicle.title == vehicle.model == vehicle.model_year == ''
+        assert sum(len(v) for v in http.requests.values()) == 1  # No unnecessary token refresh.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_data,path', [(None, ['userVehicles']),
+    ({'userVehicles': [{'vin': None}]}, ['userVehicles', 0, 'vin']),
+    ({'userVehicles': [{'vin': 'TESTVIN'}]}, ['userVehicles', 0, 'userRole'])])
+async def test_unusable_graphql_data_does_not_refresh_tokens(tmp_path, bad_data, path):
+    from audi_connect.exceptions import AudiConnectError
+    store = TokenStore(str(tmp_path / 'tokens.json'))
+    store.save(state())
+    async with mock_http() as (session, http):
+        http.post(GRAPHQL, payload={'data': bad_data, 'errors': [{'path': path, 'extensions': {'code': 'INTERNAL_SERVER_ERROR'}}]})
+        auth = AudiAuth(AudiAPI(session), 'BE', token_store=store)
+        with pytest.raises(AudiConnectError) as error:
+            await auth.login('', '')
+        assert not isinstance(error.value, AuthenticationError)
+        assert sum(len(v) for v in http.requests.values()) == 1

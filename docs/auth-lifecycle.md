@@ -55,6 +55,14 @@ above are unchanged. The low-level rejected device grant remains covered by
 regression tests, but is no longer an automatic cold-start path. Provider
 acceptance is separate from passing offline tests.
 
+## Partial vehicle metadata
+
+GraphQL may return usable VINs together with `INTERNAL_SERVER_ERROR` on optional
+`vehicle` or `mappingVin` metadata. This case is accepted with a generic warning,
+and null model fields are safe. Missing VINs, other error paths and unusable lists
+fail without refreshing an otherwise valid token. Explicit authorization errors
+remain eligible for the single forced refresh described above.
+
 ## Observability
 
 `audi_auth_refresh_total` distinguishes login success/failure and incremental

@@ -11,7 +11,7 @@ from aiohttp import ClientResponseError, ClientConnectionError
 from .auth import AudiAuth
 from .exceptions import ActionFailedError, RequestTimeoutError, VehicleUpdateError
 from .models import VehicleDataResponse, TripDataResponse, LockState, DoorState, WindowState
-from .utils import parse_int, parse_float
+from .utils import get_attr, parse_int, parse_float
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,16 +48,9 @@ class AudiVehicle:
         self.model_year: str = ""
 
         # Parse vehicle info
-        if vehicle_info.get("nickname"):
-            self.title = vehicle_info["nickname"]
-        elif vehicle_info.get("vehicle", {}).get("media", {}).get("shortName"):
-            self.title = vehicle_info["vehicle"]["media"]["shortName"]
-
-        if vehicle_info.get("vehicle", {}).get("media", {}).get("longName"):
-            self.model = vehicle_info["vehicle"]["media"]["longName"]
-
-        if vehicle_info.get("vehicle", {}).get("core", {}).get("modelYear"):
-            self.model_year = vehicle_info["vehicle"]["core"]["modelYear"]
+        self.title = vehicle_info.get("nickname") or get_attr(vehicle_info, "vehicle.media.shortName") or ""
+        self.model = get_attr(vehicle_info, "vehicle.media.longName") or ""
+        self.model_year = get_attr(vehicle_info, "vehicle.core.modelYear") or ""
 
         # Data storage
         self._vehicle_data: Optional[VehicleDataResponse] = None

@@ -37,6 +37,23 @@ remote actions still depend on vehicle capability and have not been established
 by the authentication tests. Historical investigations follow below.
 
 
+### Live validation on 2026-12-01
+
+A browser sign-in created an Auth0 session, persisted with mode 0600. The first
+vehicle-list response included `INTERNAL_SERVER_ERROR` for optional `vehicle.core`
+and `mappingVin` fields. The client now accepts this specific partial-metadata
+case when the vehicle VIN list is usable, and handles null model metadata.
+Unusable lists and other backend errors preserve the session without triggering
+an unnecessary token refresh; explicit authorization errors still fail.
+
+Reusing the saved session then succeeded with one GraphQL read and one CARIAD
+selective-status read on an EU Q4 e-tron. Access, charging, measurements and
+climatisation data were present. No refresh, vehicle command, wake-up, GPS fetch
+or background polling was performed in this check. Cloud telemetry retains the
+car's capture timestamp; successful retrieval does not mean the car just updated.
+Live long-term renewal and remote actions remain unverified; offline tests cover
+renewal and rotation behavior.
+
 ## EU login status (2026-10-01)
 
 Historical diagnosis: on 2026-10-01 no verified new EU login was available.
