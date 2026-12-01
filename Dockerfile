@@ -24,6 +24,7 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY audi_connect/ audi_connect/
 COPY server.py .
+COPY NOTICE.md .
 
 USER 1000
 EXPOSE 8000

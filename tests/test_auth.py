@@ -9,7 +9,7 @@ from audi_connect.auth import AudiAuth
 from audi_connect.client import AudiVehicleClient
 from audi_connect.oauth import AudiOAuth
 from audi_connect.oauth_state import OAuthState
-from audi_connect.exceptions import AuthenticationError, TokenRefreshError
+from audi_connect.exceptions import RefreshTokenRejectedError, AuthenticationError, BrowserLoginRequiredError, TokenRefreshError
 
 
 def _make_token_store(cached=None):
@@ -157,7 +157,7 @@ class TestLogin:
         })
 
         # First validation fails (dead AZS token), post-refresh retry succeeds.
-        calls = AsyncMock(side_effect=[Exception("token expired"), [{"vin": "X"}]])
+        calls = AsyncMock(side_effect=[AuthenticationError("token expired"), [{"vin": "X"}]])
         with patch.object(AudiVehicleClient, "get_vehicle_list", calls):
             result = await auth.login("user@test.com", "password123")
 
@@ -167,7 +167,7 @@ class TestLogin:
         store.clear.assert_not_called()  # refresh tokens preserved on disk
 
     @pytest.mark.asyncio
-    async def test_login_dead_refresh_token_falls_back_to_device_code(self):
+    async def test_login_dead_refresh_token_requires_browser(self):
         """Only a dead refresh token justifies a new interactive login."""
         api = MagicMock()
         api.set_xclient_id = MagicMock()
@@ -178,17 +178,17 @@ class TestLogin:
 
         auth = AudiAuth(api, country="DE", token_store=store)
         auth._oauth = AsyncMock()
-        auth._oauth.refresh_tokens = AsyncMock(side_effect=Exception("invalid_grant"))
+        auth._oauth.refresh_tokens = AsyncMock(side_effect=RefreshTokenRejectedError("invalid_grant"))
         auth._oauth.login_device_code = AsyncMock(return_value=_make_tokens())
 
-        with patch.object(AudiVehicleClient, "get_vehicle_list", AsyncMock(return_value=[])):
+        with pytest.raises(BrowserLoginRequiredError):
             await auth.login("user@test.com", "password123")
 
-        auth._oauth.login_device_code.assert_awaited_once()
+        auth._oauth.login_device_code.assert_not_awaited()
         store.clear.assert_called()  # stale cache dropped before re-login
 
     @pytest.mark.asyncio
-    async def test_login_fresh_when_no_cache_eu_uses_device_code(self):
+    async def test_login_fresh_when_no_cache_eu_requires_browser(self):
         api = MagicMock()
         api.set_xclient_id = MagicMock()
         store = _make_token_store(cached=None)
@@ -203,13 +203,13 @@ class TestLogin:
         cb = MagicMock()
         # login() now ends with await self.client.get_vehicle_list() — patch it
         # on the AudiVehicleClient class so the freshly built delegate is mocked.
-        with patch.object(AudiVehicleClient, "get_vehicle_list", AsyncMock(return_value=[])):
+        with pytest.raises(BrowserLoginRequiredError):
             await auth.login("user@test.com", "password123", on_verification=cb)
 
-        auth._oauth.login_device_code.assert_awaited_once_with(on_verification=cb)
+        auth._oauth.login_device_code.assert_not_awaited()
         auth._oauth.login.assert_not_awaited()
-        store.save.assert_called_once()
-        assert auth._client is not None
+        store.save.assert_not_called()
+        assert auth._client is None
 
     @pytest.mark.asyncio
     async def test_login_fresh_when_no_cache_us_uses_password(self):

@@ -3,15 +3,17 @@
 import logging
 import time
 from typing import Optional
+from aiohttp import ClientResponseError
 
 from .api import AudiAPI
 from .client import AudiVehicleClient
 from .actions import AudiVehicleActions
 from .endpoints import AudiEndpoints
 from .oauth import AudiOAuth, uses_device_code
+from .auth0 import AudiAuth0, uses_auth0
 from .oauth_state import OAuthState
 from .token_store import TokenStore
-from .exceptions import AuthenticationError, TokenRefreshError
+from .exceptions import AuthenticationError, BrowserLoginRequiredError, TokenRefreshError, RefreshTokenRejectedError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,13 +30,26 @@ class AudiAuth:
         self._token_store = token_store or TokenStore()
         self._endpoints = AudiEndpoints(api, country=self._country, api_level=self._api_level)
         self._oauth = AudiOAuth(api, country)
+        self._auth0 = AudiAuth0(api, country)
 
         self._state: Optional[OAuthState] = None
         self._restored_age_sec: int = 0  # age of cache-restored tokens (0 = fresh login)
+        self._tokens_saved_at = 0.0
 
         # Delegates (created after login)
         self._client: Optional[AudiVehicleClient] = None
         self._actions: Optional[AudiVehicleActions] = None
+
+    @property
+    def retry_after(self) -> float:
+        return self._api.retry_after
+
+    @property
+    def auth0_refresh_deadline(self) -> Optional[float]:
+        """Absolute refresh deadline, preserving the age of a restored session."""
+        if self._state is not None and self._state.auth_method == "auth0":
+            return self._tokens_saved_at + max(0, self._state.bearer_token.get("expires_in", 0) - 300)
+        return None
 
     @property
     def client(self) -> AudiVehicleClient:
@@ -86,6 +101,7 @@ class AudiAuth:
             country=self._country,
             language=self._language,
             api_level=self._api_level,
+            auth_method=self._state.auth_method,
         )
         self._actions = AudiVehicleActions(
             api=self._api,
@@ -95,7 +111,7 @@ class AudiAuth:
             xclient_id=self._state.xclient_id,
             country=self._country,
             spin=self._spin,
-            api_level=self._api_level,
+            api_level=1 if self._state.auth_method == "auth0" else self._api_level,
         )
 
     # --- Convenience methods (delegate to client/actions) ---
@@ -144,6 +160,7 @@ class AudiAuth:
             self._set_state(OAuthState.from_dict(cached))
             self._build_delegates()
             self._restored_age_sec = int(time.time() - cached.get("saved_at", 0))
+            self._tokens_saved_at = cached.get("saved_at", 0)
             _LOGGER.info("Restored tokens from cache (age: %ds)", self._restored_age_sec)
             return True
         except (KeyError, TypeError) as e:
@@ -154,18 +171,26 @@ class AudiAuth:
     def _save_tokens(self) -> None:
         """Persist current tokens to cache."""
         if self._state is not None:
-            self._token_store.save(self._state)
+            if self._state.auth_method == "auth0":
+                self._token_store.save(self._state, strict=True)
+            else:
+                self._token_store.save(self._state)
+            self._tokens_saved_at = time.time()
+
+    def _checkpoint_refresh(self, refreshed: dict) -> None:
+        """Persist rotations immediately without declaring the whole session fresh."""
+        self._set_state(self._state.with_refresh({**self._state.to_dict(), **refreshed}))
+        self._build_delegates()
+        self._token_store.save(self._state, saved_at=self._tokens_saved_at or time.time())
 
     # --- Login ---
 
     async def login(self, user: str, password: str, on_verification=None) -> list[dict]:
         """Full authentication flow. Uses cached tokens if available.
 
-        For European regions this uses the device-code flow (Audi enforces Play
-        Integrity attestation on the password flow there since July 2026), which
-        requires a one-time manual approval; `on_verification` is called with the
-        approval prompt details (see AudiOAuth.login_device_code). US/CA/CN keep
-        the username/password flow.
+        EU/Canada sessions are provisioned by ``main.py login`` in a browser.
+        Unattended cold starts stop without contacting the retired device grant.
+        Existing legacy caches remain readable; US/CN keep password login.
 
         Returns the validated vehicle list (so callers can avoid an extra
         get_vehicle_list() round-trip; the list is fetched as part of token
@@ -175,30 +200,27 @@ class AudiAuth:
             try:
                 # Stale access tokens are refreshed via the persisted refresh
                 # tokens rather than falling through to a full login — which on
-                # EU would demand a manual device-code re-approval.
-                # refresh_tokens() self-gates on the MBB expiry: fresh caches
+                # EU/Canada would demand a browser sign-in.
+                # refresh_tokens() self-gates on the session expiry: fresh caches
                 # skip the upstream calls entirely.
-                await self.refresh_tokens(self._restored_age_sec)
-                return await self.client.get_vehicle_list()
-            except TokenRefreshError as e:
-                _LOGGER.info("Token refresh failed: %s. Re-authenticating...", e)
-                self._reset_auth_state()
-            except Exception as e:
-                # The freshness gate keys off the MBB expiry (1h), but the AZS
-                # token dies much sooner (~10min) — a restore can pass the gate
-                # and still fail validation here. Force-refresh all 3 tokens and
-                # retry once before surrendering to a full login, which on EU
-                # would cost an interactive device-code approval.
-                _LOGGER.info("Cached tokens rejected (%s) — forcing a token refresh...", e)
+                refreshed = await self.refresh_tokens(self._restored_age_sec)
                 try:
+                    return await self.client.get_vehicle_list()
+                except (AuthenticationError, ClientResponseError) as e:
+                    if refreshed or (isinstance(e, ClientResponseError) and e.status != 401):
+                        raise
+                    # A shorter-lived AZS token can expire before the MBB gate.
+                    # Only an auth refusal justifies this one forced refresh.
                     await self.refresh_tokens(self._restored_age_sec, force=True)
                     return await self.client.get_vehicle_list()
-                except Exception as e2:
-                    _LOGGER.info("Forced refresh failed: %s. Re-authenticating...", e2)
-                    self._reset_auth_state()
+            except RefreshTokenRejectedError as e:
+                _LOGGER.info("Refresh token rejected: %s. Re-authenticating...", e)
+                self._reset_auth_state()
 
         _LOGGER.info("Starting login to Audi Connect...")
-        if uses_device_code(self._country):
+        if uses_auth0(self._country):
+            raise BrowserLoginRequiredError("Run 'python main.py login' on a local computer, then provision its token file on the server.")
+        elif uses_device_code(self._country):
             tokens = await self._oauth.login_device_code(on_verification=on_verification)
         else:
             tokens = await self._oauth.login(user, password)
@@ -213,6 +235,14 @@ class AudiAuth:
         self._token_store.clear()
         self._client = None
         self._actions = None
+        self._state = None
+
+    async def finish_browser_login(self, challenge, code) -> list[dict]:
+        self._set_state(await self._auth0.exchange(challenge, code))
+        self._build_delegates()
+        # Save before GraphQL: an unrelated API outage must not lose credentials.
+        self._save_tokens()
+        return await self.client.get_vehicle_list()
 
     async def refresh_tokens(self, elapsed_sec: int, force: bool = False) -> bool:
         """Refresh all tokens if they are about to expire.
@@ -228,6 +258,14 @@ class AudiAuth:
         Returns True if a refresh actually happened, False if the
         existing tokens are still valid enough not to need refreshing.
         """
+        if self._state is not None and self._state.auth_method == "auth0":
+            expiry = self._state.bearer_token.get("expires_in", 0)
+            if not force and elapsed_sec + 300 < expiry:
+                return False
+            self._set_state(await self._auth0.refresh(self._state))
+            self._build_delegates()
+            self._save_tokens()
+            return True
         if self._state is None or self._state.mbb_oauth_token is None:
             return False
         if "refresh_token" not in self._state.mbb_oauth_token:
@@ -247,6 +285,7 @@ class AudiAuth:
                 authorization_server_base_url=self._state.authorization_server_base_url,
                 mbb_oauth_base_url=self._state.mbb_oauth_base_url,
                 xclient_id=self._state.xclient_id,
+                on_refresh=self._checkpoint_refresh,
             )
             self._set_state(self._state.with_refresh(refreshed))
             self._build_delegates()
@@ -254,5 +293,7 @@ class AudiAuth:
             _LOGGER.info("Token refresh successful!")
             return True
 
+        except RefreshTokenRejectedError:
+            raise
         except Exception as e:
             raise TokenRefreshError(f"Token refresh failed: {e}") from e

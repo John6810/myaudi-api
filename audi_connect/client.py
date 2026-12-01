@@ -4,10 +4,11 @@ import json
 import logging
 from datetime import timedelta, datetime, timezone
 from typing import Optional
+from aiohttp import ClientResponseError
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import AuthenticationError
+from .exceptions import AudiConnectError, AuthenticationError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ class AudiVehicleClient:
         country: str,
         language: str,
         api_level: int,
+        auth_method: str = "idk",
     ):
         self._api = api
         self._endpoints = endpoints
@@ -37,6 +39,7 @@ class AudiVehicleClient:
         self._language = language
         self._type = "Audi"
         self._api_level = api_level
+        self._auth_method = auth_method
 
     async def get_vehicle_list(self) -> list[dict]:
         """Fetch the list of vehicles from the GraphQL API."""
@@ -66,20 +69,45 @@ class AudiVehicleClient:
             else "https://app-api.live-my.audi.com/vgql/v1/graphql"
         )
 
-        _, rsptxt = await self._api.request(
+        response, rsptxt = await self._api.request(
             "POST", graphql_url, json.dumps(graphql_query),
             headers=headers, allow_redirects=False, rsp_wtxt=True,
         )
+        if response.status >= 400:
+            raise ClientResponseError(
+                response.request_info, response.history, status=response.status,
+                message=response.reason, headers=response.headers,
+            )
         vins = json.loads(rsptxt)
 
-        if "errors" in vins:
-            raise AuthenticationError(f"GraphQL API returned errors: {vins['errors']}")
-        if "data" not in vins or vins["data"] is None:
-            raise AuthenticationError("No data in API response")
-        if vins["data"].get("userVehicles") is None:
-            raise AuthenticationError("No vehicle data - possible authentication issue")
+        data = vins.get("data") if isinstance(vins, dict) else None
+        vehicles = data.get("userVehicles") if isinstance(data, dict) else None
+        errors = vins.get("errors", []) if isinstance(vins, dict) else []
+        if not isinstance(errors, list) or any(not isinstance(e, dict) for e in errors):
+            raise AudiConnectError("Malformed GraphQL error response; session retained.")
+        if any((e.get("extensions") or {}).get("code") in
+               {"UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN"} for e in errors):
+            raise AuthenticationError("GraphQL rejected vehicle-list authorization.")
+        if not isinstance(vehicles, list) or any(
+            not isinstance(v, dict) or not isinstance(v.get("vin"), str) or not v["vin"].strip()
+            for v in vehicles
+        ):
+            raise AudiConnectError("No usable vehicle list in GraphQL response; session retained.")
+        if errors:
+            # Audi can return usable VINs alongside failures in optional model
+            # metadata. Do not refresh/re-login for this backend enrichment error.
+            def optional_metadata_error(error):
+                path = error.get("path")
+                return (isinstance(path, list) and len(path) >= 3
+                        and path[0] == "userVehicles" and type(path[1]) is int
+                        and 0 <= path[1] < len(vehicles)
+                        and path[2] in {"mappingVin", "vehicle"}
+                        and (error.get("extensions") or {}).get("code") == "INTERNAL_SERVER_ERROR")
 
-        return vins["data"]["userVehicles"]
+            if not all(optional_metadata_error(error) for error in errors):
+                raise AudiConnectError("GraphQL vehicle list is incomplete; session retained.")
+            _LOGGER.warning("Audi returned partial vehicle metadata; using the available vehicle list.")
+        return vehicles
 
     async def get_stored_vehicle_data(self, vin: str) -> dict:
         """Fetch selective vehicle status data from CARIAD API."""
@@ -106,11 +134,16 @@ class AudiVehicleClient:
             return await self._api.get(
                 self._endpoints.cariad_url_for_vin(vin, "parkingposition")
             )
-        except Exception:
-            return None
+        except ClientResponseError as e:
+            if e.status == 404:
+                return None
+            raise
 
     async def get_tripdata(self, vin: str, kind: str) -> dict:
         """Fetch trip statistics (short-term or long-term)."""
+        if self._auth_method == "auth0":
+            # Auth0 has no MBB session. Do not send its bearer to legacy hosts.
+            return {}
         self._api.use_token(self._vw_token)
         headers = {
             "Accept": "application/json",

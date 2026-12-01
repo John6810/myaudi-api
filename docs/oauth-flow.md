@@ -1,8 +1,175 @@
-# OAuth flow (13 steps)
+# OAuth flow
+
+## Browser Auth0 login (2026-12-01)
+
+[majd's upstream PR #905](https://github.com/audiconnect/audi_connect_ha/pull/905),
+released in [v2.5.2 on November 10](https://github.com/audiconnect/audi_connect_ha/releases/tag/v2.5.2),
+provides a browser PKCE flow for Europe and Canada. Q4 owners reported successful
+[2024 authentication](https://github.com/audiconnect/audi_connect_ha/issues/903#issuecomment-6727101533)
+and [2022 battery/preheating access](https://github.com/audiconnect/audi_connect_ha/issues/903#issuecomment-6829953191).
+Those upstream reports do not establish that every feature works on every car.
+Attribution and the upstream MIT notice are in [NOTICE.md](../NOTICE.md).
+
+1. Fetch the anonymous Audi markets/config documents and production Android client ID.
+2. Generate a fresh PKCE S256 verifier and random OAuth state locally.
+3. Open `https://group.identity.vwgroup.io/authorize` in the user's browser with
+   audience `https://api.cariad.com`, scope `openid profile offline_access`, and
+   registered redirect `http://localhost:8080/myaudi-callback`.
+4. A loopback-only receiver validates state, destination, age and single use,
+   then clears the authorization code from the visible address via a redirect.
+   No callback access logs are enabled.
+5. Exchange the code once at `https://group.identity.vwgroup.io/oauth/token`
+   with its verifier. Persist the credentials before fetching the vehicle list.
+6. Use the access token directly at CARIAD and Audi GraphQL. Refresh only at
+   the Auth0 endpoint; never send an Auth0 refresh token to IDK, AZS or MBB.
+
+Run `python main.py -c BE login --read-once` on the same computer as the browser.
+`--no-browser` prints the authorization link. The receiver waits ten minutes;
+there is no automatic new login or code-exchange retry. `--bind-loopback ::1`
+can use IPv6 when IPv4 port 8080 is occupied, but first verify that the browser's
+`http://localhost:8080/done` reaches the pending myAudi receiver. The redirect
+hostname/port remains unchanged. Never bind this receiver to the LAN.
+
+The optional one-shot read requests the vehicle list and then one selective
+status response; it sends no vehicle commands or wake-up request. The server
+uses only a provisioned session. Legacy trips are skipped with Auth0; modern
+remote actions still depend on vehicle capability and have not been established
+by the authentication tests. Historical investigations follow below.
+
+
+### Live validation on 2026-12-01
+
+A browser sign-in created an Auth0 session, persisted with mode 0600. The first
+vehicle-list response included `INTERNAL_SERVER_ERROR` for optional `vehicle.core`
+and `mappingVin` fields. The client now accepts this specific partial-metadata
+case when the vehicle VIN list is usable, and handles null model metadata.
+Unusable lists and other backend errors preserve the session without triggering
+an unnecessary token refresh; explicit authorization errors still fail.
+
+Reusing the saved session then succeeded with one GraphQL read and one CARIAD
+selective-status read on an EU Q4 e-tron. Access, charging, measurements and
+climatisation data were present. No refresh, vehicle command, wake-up, GPS fetch
+or background polling was performed in this check. Cloud telemetry retains the
+car's capture timestamp; successful retrieval does not mean the car just updated.
+Live long-term renewal and remote actions remain unverified; offline tests cover
+renewal and rotation behavior.
+
+## EU login status (2026-10-01)
+
+Historical diagnosis: on 2026-10-01 no verified new EU login was available.
+At that time the client tried the device grant; this is superseded by the
+Auth0 path above. The low-level device-grant implementation remains available
+for diagnostics, but `AudiAuth.login()` no longer starts it for EU/Canada.
+
+The EU request uses `idkClientIDAndroidLive` from the market configuration, or
+`09b6cbec-cd19-4589-82fd-363dfa8c24da@apps_vw-dilab_com` as fallback. It posts
+`client_id` and `scope` to the discovered `device_authorization_endpoint`, or
+`https://identity.vwgroup.io/oidc/v1/device_authorization` as fallback.
+Audi/VW has returned HTTP 403 with `unauthorized_client` and
+`client is not allowed to use the device_code grant` for this exact client.
+This is a refusal of the client's grant **before user authentication**; no
+verification URL/code can be shown. It does not establish that the username,
+password, S-PIN, country configuration, or vehicle API level is wrong.
+
+The library raises `DeviceGrantRejectedError` (an `AuthenticationError`
+subclass) for `unauthorized_client` at this step. Its message identifies the
+grant refusal and includes the server's error description when present. The
+CLI shows this diagnosis and explains the limitations instead of asking users
+to change credentials. Other authentication errors retain their own reason.
+
+- Keep `~/.audi_connect_tokens.json` and its persisted refresh tokens. The
+  separate refresh-token grant is still reported working for existing sessions;
+  refresh uses a separate grant; transient failures preserve the session and rotated tokens are checkpointed. It cannot create a session without
+  an existing valid token, and tokens can still expire or be revoked.
+- Do not force the old EU password flow: its authorization-code exchange is
+  blocked by Play Integrity attestation (`invalid assertion headers`).
+- Some upstream reports describe intermittent success; this is not a reliable
+  workaround. The old device implementation is retained for explicit diagnostics.
+  The client does not automatically retry this refusal or switch login flows.
+
+Upstream evidence checked on 2026-10-01:
+
+- [audi_connect_ha #846](https://github.com/audiconnect/audi_connect_ha/issues/846)
+  reproduces the same 403/client ID and documents working persisted sessions.
+  Its closure on 2026-09-28 does **not** establish a repaired device grant.
+- [#842](https://github.com/audiconnect/audi_connect_ha/issues/842) describes an
+  Auth0 interactive PKCE provider behind a server flag, without a device flow.
+  Whether a usable non-app browser flow is exempt from attestation remains
+  unresolved; this is not a validated replacement we can port.
+- [Upstream authentication code at 1ca3b82](https://github.com/audiconnect/audi_connect_ha/blob/1ca3b82c4b95f9fc81d661107ebe44f02e64429e/custom_components/audiconnect/audi_services.py)
+  still requests the IDK device grant and restores sessions via refresh tokens.
+- #846 also reports Audi support through
+  [VWGroup-Connect's EU Data Act integration](https://github.com/its-me-prash/vwgroup-connect-ha).
+  That is a separate data source, not a way to obtain this API's IDK/AZS/MBB
+  session. Reports describe read-only data, 15-minute updates, a different
+  entity set and sometimes empty continuous feeds on new cars. It is not a
+  replacement for remote lock/unlock or a guaranteed complete data feed.
+
+## Follow-up diagnosis (2026-10-08)
+
+The deployed image was verified against its published digest. Its process and
+persistent token volume are healthy, but no saved session exists. The single
+startup device authorization request received `unauthorized_client`; the server
+then stopped further login attempts. `/health` remains 200 and `/ready` remains
+503. These probes do not call Audi.
+
+Five anonymous configuration GETs (markets, DE and BE market configuration,
+IDK discovery, Auth0 discovery) were made with no retries or account credentials:
+
+- DE and BE publish the same production IDK discovery and Audi proxy URLs.
+- Neither market payload includes `idkClientIDAndroidLive`, so this client uses
+  its documented fallback client ID.
+- IDK discovery advertises device-grant support in general, but no device
+  authorization endpoint. General grant support does not authorize our client;
+  its device request is explicitly refused.
+- The Auth0 discovery URL discussed upstream returned HTTP 400. This alone
+  establishes neither a usable browser flow nor the reason for that response.
+
+The inspection also found two discovery defects: the code ignored the market's
+production discovery URL, and required the unrelated `authorizationServerBaseURLLive`
+key before using `myAudiAuthorizationServerProxyServiceURLProduction`. Both are
+corrected with a mocked regression for URL rotation. The published DE/BE URLs
+currently match the previous defaults, so this does not resolve the observed
+device-grant refusal.
+
+[VWGroup Connect PR #1728](https://github.com/its-me-prash/vwgroup-connect-ha/pull/1728),
+merged on October 4, explicitly removes stale claims that Audi device login still
+works. It also identifies alternative client IDs as unverified, rather than a
+reason to cycle through them on a user's account. The
+[maintainer's account test](https://github.com/its-me-prash/vwgroup-connect-ha/issues/1364#issuecomment-5570482595)
+reports the app-attestation barrier for new Audi sessions and no replacement
+remote-command path for the Q4 e-tron/MEB platform.
+
+### Other GitHub projects checked
+
+| Project | Evidence | Relevance to this refusal |
+| --- | --- | --- |
+| ioBroker VW Connect | [Issue #451](https://github.com/TA2k/ioBroker.vw-connect/issues/451) reproduces the Audi device-flow 403 and repeated restarts. [v0.9.11 notes](https://github.com/TA2k/ioBroker.vw-connect#0911-2026-09-23) disable classic Audi login. | Its update stops the dead login and uses Data Act/Tibber; it does not reopen the grant. |
+| CarConnectivity Audi | [Issue #32](https://github.com/acfischer42/CarConnectivity-connector-audi/issues/32) reproduces `invalid assertion headers`. [PR #33](https://github.com/acfischer42/CarConnectivity-connector-audi/pull/33), still open, switches to device authorization. | Reported successful validations end on September 1, before later refusal reports. This is the same grant already implemented here, not a current independent replacement. |
+| evcc | [PR #30364](https://github.com/evcc-io/evcc/pull/30364), merged May 31, routes Audi to Data Act. [PR #30549](https://github.com/evcc-io/evcc/pull/30549), merged June 21, removes the old Audi implementation. | An Audi template working in current evcc does not demonstrate that the native myAudi API login works. |
+| Audi Connect HA / VWGroup Connect | [#842](https://github.com/audiconnect/audi_connect_ha/issues/842), [#1364](https://github.com/its-me-prash/vwgroup-connect-ha/issues/1364), and the October 4 correction above. | Existing refresh sessions and new logins must be distinguished. No verified cold-login command path for an EU Q4 was found in these sources. |
+
+Earlier fixes are dated evidence: ioBroker [#423](https://github.com/TA2k/ioBroker.vw-connect/issues/423)
+was fixed in May with v0.8.7, while the September refusal in #451 required a
+different response. Do not treat an old closed authentication issue as proof
+that its workaround still applies. No new account login or vehicle command was
+attempted during this follow-up investigation.
+
+The [official EU Data Act portal](https://eu-data-act.drivesomethinggreater.com/)
+is a separate read-only candidate. Its landing page currently warns that some
+downloads contain `No Content Found`. Portal login, ownership/consent and actual
+data delivery must be verified before treating it as a working fallback. It
+does not supply the IDK/AZS/MBB session used by this service or restore commands.
 
 ## Why a 13-step flow
 
-The myAudi mobile app authenticates against the VW Group identity stack using OAuth2/OIDC with PKCE, plus an HMAC-signed `X-QMAuth` header, plus several token exchanges across three backends (IDK / AZS / MBB). We emulate the Android client (`X-App-Version: 4.31.0`, User-Agent `Android/4.31.0 ...`) to be accepted. Each step below is annotated in `audi_connect/oauth.py` with a `# Step N:` comment for grep-ability.
+The password flow uses OAuth2/OIDC with PKCE and an HMAC-signed `X-QMAuth`
+header, followed by token exchanges across three backends (IDK / AZS / MBB).
+The code emulates the Android client (`X-App-Version: 4.31.0`). This header does
+not satisfy EU Play Integrity requirements. The diagram below describes the
+password path retained for US/CA/CN. In EU, device authorization/polling replaces
+steps 4–9 when allowed; both paths share discovery (1–3) and session setup
+(10–13). Each numbered step is annotated in `audi_connect/oauth.py`.
 
 ## Sequence diagram
 
@@ -162,7 +329,10 @@ The 100-second window means a single computed value is valid for roughly 100 sec
 ## Failure modes
 
 - **HTML form structure changes upstream** → `BeautifulSoup` parsing breaks, login dies at step 6 or 7. Symptom: `KeyError` on a hidden input name or empty `regex_res` for the `hmac` field.
-- **X-QMAuth secret rotation** → step 9 returns 401/403. All authentication fails until the APK is re-extracted and a new secret literal is shipped.
+- **EU device grant refused** → `unauthorized_client` before user sign-in. See the status above; credential changes do not fix the client's grant permission.
+- **EU attestation enforcement** → password step 9 returns `invalid assertion headers`. Updating the HMAC secret alone does not supply Play Integrity attestation.
 - **Captcha or MFA challenge inserted** → the password POST returns extra hidden fields or a different form. Flow stalls without a clear error.
-- **Audi rate limit hit** → 429 with a Retry-After header, or in worse cases the account is locked for hours and the official myAudi app also fails to log in. The `~6 req/h` budget defaults exist precisely to avoid this.
-- **Refresh token revoked** (password change or session terminated in myAudi app) → `refresh_tokens()` fails, `ensure_auth()` falls back to a full login. Track via `audi_auth_refresh_total{result="refresh_failure"}` in Prometheus.
+- **Audi rate limit hit** → 429 with a Retry-After header, or in worse cases the account is locked for hours and the official myAudi app also fails to log in. The conservative request defaults exist precisely to avoid this.
+- **Refresh token revoked** (password change or session terminated in myAudi app) → `refresh_tokens()` fails, `ensure_auth()` falls back to a full login, which may be blocked in EU. Track via `audi_auth_refresh_total{result="refresh_failure"}` in Prometheus.
+
+For the safeguards added after PR #63 and community evidence checked on 2026-10-08, see [request policy](request-policy.md).

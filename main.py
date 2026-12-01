@@ -19,25 +19,35 @@ from audi_connect.watcher import check_vehicles
 from audi_connect.exceptions import (
     AudiConnectError,
     AuthenticationError,
+    DeviceGrantRejectedError,
     SpinRequiredError,
     CountryNotSupportedError,
     RequestTimeoutError,
 )
+from audi_connect.logging_utils import redact
+from audi_connect.auth0 import uses_auth0
 
 load_dotenv()
 
 # Default VIN from .env (avoids --vin on every call for single-vehicle users)
 DEFAULT_VIN = os.getenv("AUDI_DEFAULT_VIN")
 
-# Audi's API has aggressive rate limits (~6 req/hour).
+# Audi's private APIs have endpoint-specific limits.
 # Enforcing a 15 min minimum for watch mode to avoid account lockout.
 MIN_WATCH_INTERVAL = 15 * 60
 
 
 def _format_error(e: Exception) -> str:
     """Convert exceptions to user-friendly messages."""
+    if isinstance(e, DeviceGrantRejectedError):
+        return (
+            f"Authentication unavailable: {redact(str(e))}\n"
+            "The old device grant is retired. Run 'python main.py login' for "
+            "the EU/Canada browser Auth0 flow. Keep existing token files until "
+            "the replacement session is saved. See docs/oauth-flow.md."
+        )
     if isinstance(e, AuthenticationError):
-        return "Authentication failed. Check your AUDI_USERNAME and AUDI_PASSWORD."
+        return f"Authentication failed: {redact(str(e))}"
     if isinstance(e, SpinRequiredError):
         return "This action requires an S-PIN. Set AUDI_SPIN in your .env file."
     if isinstance(e, CountryNotSupportedError):
@@ -119,6 +129,41 @@ async def cmd_status(args):
         print()
 
     await for_each_vehicle(args, _show_status)
+
+
+async def cmd_login(args):
+    """Explicit interactive Auth0 setup; the API server never starts this itself."""
+    from audi_connect.api import AudiAPI
+    from audi_connect.auth import AudiAuth
+    from audi_connect.browser_login import browser_login
+
+    def show_url(url):
+        print('Sign in to myAudi in this computer’s browser. Do not paste the callback URL in chat.', flush=True)
+        print(url, flush=True)
+        if not args.no_browser:
+            webbrowser.open(url)
+
+    async with create_session() as session:
+        auth = AudiAuth(AudiAPI(session), args.country, spin=args.spin, api_level=args.api_level)
+        vehicles = await browser_login(auth, show_url, bind_host=args.bind_loopback)
+        print(f'Browser login complete; credentials saved. Vehicles: {len(vehicles)}.', flush=True)
+        if args.read_once:
+            selected = [v for v in vehicles if not _resolve_vin(args) or v['vin'].upper() == _resolve_vin(args).upper()]
+            if len(selected) != 1:
+                raise AuthenticationError('Select exactly one vehicle with --vin for the one-shot read.')
+            data = await auth.get_stored_vehicle_data(selected[0]['vin'])
+            # Only known section names; no VIN, GPS, bearer or raw server body.
+            sections = [key for key in ('access', 'charging', 'measurements', 'climatisation')
+                        if isinstance(data, dict) and isinstance(data.get(key), dict)
+                        and any(isinstance(block, dict) and isinstance(block.get('value'), dict)
+                                and block['value'] for block in data[key].values())]
+            if not sections:
+                raise AudiConnectError('Status response contained no usable vehicle sections.')
+            print('Read-only status received: ' + ', '.join(sections), flush=True)
+            from audi_connect.utils import get_attr
+            soc = get_attr(data, 'charging.batteryStatus.value.currentSOC_pct')
+            if isinstance(soc, (int, float)) and not isinstance(soc, bool) and 0 <= soc <= 100:
+                print(f'Battery: {soc}%.', flush=True)
 
 
 async def cmd_position(args):
@@ -225,7 +270,7 @@ async def cmd_watch(args):
     if interval < MIN_WATCH_INTERVAL:
         print(
             f"Warning: interval {interval}s is below the {MIN_WATCH_INTERVAL}s minimum "
-            f"(Audi rate limits ~6 req/hour). Clamped to {MIN_WATCH_INTERVAL}s to avoid "
+            f"(local upstream protection). Clamped to {MIN_WATCH_INTERVAL}s to avoid "
             f"account lockout.\n"
         )
         interval = MIN_WATCH_INTERVAL
@@ -354,6 +399,7 @@ def main():
         epilog="""
 Examples:
   python main.py setup                      # Interactive setup
+  python main.py login --read-once           # EU/Canada browser login + one status read
   python main.py status --brief             # Quick status (locked, position, range)
   python main.py status                     # Full vehicle status
   python main.py position --open-maps       # Show position and open in browser
@@ -368,6 +414,7 @@ Environment variables (or .env file):
   AUDI_SPIN          S-PIN (for lock/unlock)
   AUDI_API_LEVEL     API level (0=legacy, 1=new)
   AUDI_DEFAULT_VIN   Default VIN (skip --vin for single-vehicle)
+  AUDI_TOKEN_FILE    Token file path (default: ~/.audi_connect_tokens.json)
   AUDI_WEBHOOK_URL   Webhook URL for watch mode notifications
 """,
     )
@@ -388,6 +435,11 @@ Environment variables (or .env file):
 
     # Setup
     subparsers.add_parser("setup", parents=[shared], help="Interactive setup — create .env file")
+    login_parser = subparsers.add_parser("login", parents=[shared], help="EU/Canada browser sign-in on localhost:8080")
+    login_parser.add_argument("--no-browser", action="store_true", help="Print the login link without opening the default browser")
+    login_parser.add_argument("--read-once", action="store_true", help="Read vehicle status once after login (no commands)")
+    login_parser.add_argument("--bind-loopback", choices=["localhost", "127.0.0.1", "::1"], default="localhost",
+                              help="Callback listener address; redirect remains localhost:8080")
 
     # Status
     status_parser = subparsers.add_parser("status", parents=[shared], help="Show vehicle status")
@@ -441,12 +493,13 @@ Environment variables (or .env file):
         cmd_setup(args)
         return
 
-    if not args.username or not args.password:
+    if args.command != "login" and not uses_auth0(args.country) and (not args.username or not args.password):
         print("Error: Username and password are required.")
         print("Run 'python main.py setup' to create a .env file, or use --username/--password.")
         sys.exit(1)
 
     commands = {
+        "login": cmd_login,
         "status": cmd_status,
         "position": cmd_position,
         "lock": cmd_lock,
@@ -466,7 +519,7 @@ Environment variables (or .env file):
             print("\nStopped.")
         except Exception as e:
             print(f"\n{_format_error(e)}")
-            if args.verbose:
+            if args.verbose and args.command != "login":
                 import traceback
                 traceback.print_exc()
             sys.exit(1)

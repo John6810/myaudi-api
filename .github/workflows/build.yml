@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Update the active HomeLab GitOps deployment after publishing
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
@@ -54,7 +59,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha,prefix=
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
 
       - uses: docker/build-push-action@v6
         with:
@@ -64,12 +69,21 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Update GitOps repo
+        if: github.event_name == 'push' || inputs.deploy
         env:
           GH_TOKEN: ${{ secrets.GITOPS_PAT }}
         run: |
           SHA_TAG=$(echo "${{ github.sha }}" | cut -c1-7)
           git clone https://x-access-token:${GH_TOKEN}@github.com/John6810/argocd-apps.git gitops
           cd gitops
+          if [ ! -f apps/myaudi-api/deployment.yaml ]; then
+            if [ -f retired/services/myaudi-api/deployment.yaml ]; then
+              echo "Image published. HomeLab service is retired; no deployment change."
+              exit 0
+            fi
+            echo "Expected active or retired myaudi-api deployment manifest not found."
+            exit 1
+          fi
           sed -i "s|image: ghcr.io/john6810/myaudi-api:.*|image: ghcr.io/john6810/myaudi-api:${SHA_TAG}|" apps/myaudi-api/deployment.yaml
           git config user.name "github-actions"
           git config user.email "actions@github.com"
