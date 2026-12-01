@@ -39,11 +39,18 @@ Before enabling deployment, verify one replica, `Recreate`, `HOME=/data`, and
 the existing token PVC mounted at `/data`. Preserve its credentials on rollback.
 Publication does not prove Audi authentication: check `/ready` separately.
 
-**Current HomeLab state (2026-12-01):** this service was retired on October 31.
-Its manifests are under `argocd-apps/retired/services/myaudi-api/`; no Deployment
-or Argo application is running. The `myaudi-api-tokens` PVC remains Bound.
-Reactivation is a separate operator decision, beginning with replicas zero per
-the retirement instructions, then provisioning and an explicit activation.
+**Current HomeLab state (2026-12-01):** the service was reactivated on explicit
+request after its October 31 retirement. Its manifests are again under
+`argocd-apps/apps/myaudi-api/`, selecting image `7b58c57`. Argo first reconciled
+zero replicas, then one replica after verified Auth0 provisioning on the existing
+PVC. [Activation commit 7e8d4d4](https://github.com/John6810/argocd-apps/commit/7e8d4d40b8c789106b0aef9d6b358086ea5383d3)
+is Synced/Healthy: one Ready pod on `kame01`, no restart, matching image digest.
+Existing secret/PVC identities are preserved. The watcher is disabled and the
+four-hour cache remains. `/health`, `/ready` and authenticated `/status` return
+200; missing API keys are rejected and a second status read uses the cache.
+No physical vehicle command was sent. The local token copy is archived so that
+only the server renews this session. To stop the service, set replicas to zero
+in GitOps and retain the volume and secrets.
 
 ## Browser session provisioning
 
