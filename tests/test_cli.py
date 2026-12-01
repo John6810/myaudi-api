@@ -21,10 +21,9 @@ class TestFormatError:
     def test_device_grant_refusal(self):
         msg = _format_error(DeviceGrantRejectedError("unauthorized_client"))
         assert "unauthorized_client" in msg
-        assert "No reliable EU login from scratch" in msg
-        assert "Keep your existing ~/.audi_connect_tokens.json" in msg
-        assert "refresh tokens may still work" in msg
-        assert "Play Integrity" in msg
+        assert "python main.py login" in msg
+        assert "Auth0" in msg
+        assert "Keep existing token files" in msg
         assert "Check your AUDI_USERNAME" not in msg
 
     def test_auth_error_redacts_server_detail(self):

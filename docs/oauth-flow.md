@@ -1,11 +1,48 @@
-# OAuth flow (13 steps)
+# OAuth flow
+
+## Browser Auth0 login (2026-12-01)
+
+[majd's upstream PR #905](https://github.com/audiconnect/audi_connect_ha/pull/905),
+released in [v2.5.2 on November 10](https://github.com/audiconnect/audi_connect_ha/releases/tag/v2.5.2),
+provides a browser PKCE flow for Europe and Canada. Q4 owners reported successful
+[2024 authentication](https://github.com/audiconnect/audi_connect_ha/issues/903#issuecomment-6727101533)
+and [2022 battery/preheating access](https://github.com/audiconnect/audi_connect_ha/issues/903#issuecomment-6829953191).
+Those upstream reports do not establish that every feature works on every car.
+Attribution and the upstream MIT notice are in [NOTICE.md](../NOTICE.md).
+
+1. Fetch the anonymous Audi markets/config documents and production Android client ID.
+2. Generate a fresh PKCE S256 verifier and random OAuth state locally.
+3. Open `https://group.identity.vwgroup.io/authorize` in the user's browser with
+   audience `https://api.cariad.com`, scope `openid profile offline_access`, and
+   registered redirect `http://localhost:8080/myaudi-callback`.
+4. A loopback-only receiver validates state, destination, age and single use,
+   then clears the authorization code from the visible address via a redirect.
+   No callback access logs are enabled.
+5. Exchange the code once at `https://group.identity.vwgroup.io/oauth/token`
+   with its verifier. Persist the credentials before fetching the vehicle list.
+6. Use the access token directly at CARIAD and Audi GraphQL. Refresh only at
+   the Auth0 endpoint; never send an Auth0 refresh token to IDK, AZS or MBB.
+
+Run `python main.py -c BE login --read-once` on the same computer as the browser.
+`--no-browser` prints the authorization link. The receiver waits ten minutes;
+there is no automatic new login or code-exchange retry. `--bind-loopback ::1`
+can use IPv6 when IPv4 port 8080 is occupied, but first verify that the browser's
+`http://localhost:8080/done` reaches the pending myAudi receiver. The redirect
+hostname/port remains unchanged. Never bind this receiver to the LAN.
+
+The optional one-shot read requests the vehicle list and then one selective
+status response; it sends no vehicle commands or wake-up request. The server
+uses only a provisioned session. Legacy trips are skipped with Auth0; modern
+remote actions still depend on vehicle capability and have not been established
+by the authentication tests. Historical investigations follow below.
+
 
 ## EU login status (2026-10-01)
 
-New EU sessions currently have no verified reliable login path for this API.
-`AudiAuth.login()` still tries cached tokens first. Without a usable session,
-EU accounts use `AudiOAuth.login_device_code()`; US/CA/CN retain the password
-flow described below.
+Historical diagnosis: on 2026-10-01 no verified new EU login was available.
+At that time the client tried the device grant; this is superseded by the
+Auth0 path above. The low-level device-grant implementation remains available
+for diagnostics, but `AudiAuth.login()` no longer starts it for EU/Canada.
 
 The EU request uses `idkClientIDAndroidLive` from the market configuration, or
 `09b6cbec-cd19-4589-82fd-363dfa8c24da@apps_vw-dilab_com` as fallback. It posts
@@ -30,7 +67,7 @@ to change credentials. Other authentication errors retain their own reason.
 - Do not force the old EU password flow: its authorization-code exchange is
   blocked by Play Integrity attestation (`invalid assertion headers`).
 - Some upstream reports describe intermittent success; this is not a reliable
-  workaround. The device request remains enabled if Audi/VW permits it again.
+  workaround. The old device implementation is retained for explicit diagnostics.
   The client does not automatically retry this refusal or switch login flows.
 
 Upstream evidence checked on 2026-10-01:

@@ -2,8 +2,9 @@
 
 ## Session persistence
 
-`AudiAuth` holds an `OAuthState` with the IDK, AZS and MBB tokens and their endpoint
-metadata. `TokenStore` persists that state to `~/.audi_connect_tokens.json` using
+`AudiAuth` holds an `OAuthState` tagged with `auth_method`: `auth0` for browser
+sessions, or `idk` for legacy files (also the default when the tag is absent). `TokenStore` persists that state to `AUDI_TOKEN_FILE` (default
+`~/.audi_connect_tokens.json`) using
 an owner-only temporary file and atomic replacement. The default maximum file
 age is 30 days; access-token lifetimes are shorter. Keep this file across restarts.
 
@@ -14,7 +15,8 @@ that omit a new refresh token retain the existing one.
 
 ## Restore and refresh
 
-1. Restore an eligible cache and refresh if its MBB expiry gate requires it.
+1. Restore an eligible cache and refresh if its expiry gate requires it (Auth0
+   access-token lifetime, or the legacy MBB lifetime, with a five-minute margin).
 2. Validate the session by fetching the vehicle list once.
 3. If a fresh-cache validation is rejected for authentication, force one token
    refresh to account for the shorter-lived AZS token, then validate once more.
@@ -24,25 +26,34 @@ that omit a new refresh token retain the existing one.
    and permits a full login. `invalid_grant` on the AZS exchange does not prove
    that a refresh token is invalid, so it also preserves the session.
 
-The server normally refreshes every 45 minutes, on demand. Concurrent requests
+The server normally refreshes every 45 minutes, on demand, or earlier when an
+Auth0 token approaches expiry. A restart preserves the saved token age. Concurrent requests
 share an authentication lock. After a transient failure it waits at least 15
 minutes, or longer if the upstream 429 backoff is still active. The existing
 vehicle list stays available for a successful incremental recovery. A full login
 replaces the list and invalidates vehicle-data caching.
 
-## EU full login limitation
+## EU/Canada browser sessions
 
-A new EU login requests a device grant. When Audi rejects it with
-`unauthorized_client`, the client raises `DeviceGrantRejectedError`, shows the
-reason rather than blaming credentials, and the server stops automatic login
-attempts until configuration is changed and the process restarted. It does not
-try the blocked EU password flow as a fallback.
+New sessions require an explicit local `python main.py login`. A missing or
+rejected EU/Canada session raises `BrowserLoginRequiredError`; the API server
+blocks subsequent attempts until an operator provisions credentials and restarts
+it. It does not try the old password or device-code grants.
 
-The existing PR #63 supplies this diagnostic. It does not unblock fresh EU
-sessions. See [OAuth findings](oauth-flow.md#eu-login-status-2026-10-01) and
-[request policy and current community sources](request-policy.md). Existing
-refresh tokens can expire or be revoked; neither persistence nor passing mocked
-tests guarantees continued provider acceptance.
+Auth0 refresh uses one form-encoded request at the fixed Auth0 endpoint. A
+rotated refresh token is saved immediately, atomically, before further API reads;
+if the response omits a replacement refresh token, the previous one is retained.
+Persistence failure stops unattended authentication instead of silently running
+with an unsaved rotation. HTTP 400/401 `invalid_grant` is terminal; 5xx, rate
+limits and malformed responses preserve the cache and follow the shared backoff.
+Only one consumer may use a session file, including any copied file: a second
+consumer can invalidate the first one's refresh token. Stop the local consumer
+before handing the file to a server. See [provisioning](deployment.md#browser-session-provisioning).
+
+Old IDK caches remain supported. Their separate rotation checkpoints described
+above are unchanged. The low-level rejected device grant remains covered by
+regression tests, but is no longer an automatic cold-start path. Provider
+acceptance is separate from passing offline tests.
 
 ## Observability
 

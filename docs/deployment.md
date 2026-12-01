@@ -21,26 +21,52 @@ Workflow file: [.github/workflows/build.yml](../.github/workflows/build.yml).
 
 - `pull_request` runs only `test` (no GHCR push).
 - `push` to `main` runs `test` then `build` (gated by `needs: test`).
-- `workflow_dispatch` can publish and deploy a selected branch without merging
-  its PR. It runs the same tests first, then updates the GitOps image tag. Only
-  builds from `main` update `latest`; a branch build uses its commit tag.
+- `workflow_dispatch` publishes a selected branch without merging its PR. The
+  `deploy` input defaults to `false`; set it explicitly to update an active
+  GitOps deployment. Tests run first. Only `main` updates `latest`; branch
+  publication uses the commit tag. A retired manifest is never reactivated by CI.
 - The `build` job ends with a `sed` against `apps/myaudi-api/deployment.yaml` in the `argocd-apps` repo to bump the `image:` tag to the new SHA-7. ArgoCD picks up the commit and reconciles.
 
 Image registry: `ghcr.io/john6810/myaudi-api`. Tags: `<short-sha>` plus `latest`
-for `main` only. A manual branch deployment replaces the running homelab image;
-it does not create a separate staging environment.
+for `main` only. Publication alone does not alter HomeLab. An explicitly enabled
+branch deployment updates the active service, not a separate staging environment.
 
 ```bash
-gh workflow run build.yml --ref fix/62-eu-device-grant-diagnostic
+gh workflow run build.yml --ref fix/62-eu-device-grant-diagnostic -f deploy=false
 ```
 
-Before dispatch, verify the target Deployment keeps one replica, `Recreate`,
-`HOME=/data`, and the existing `myaudi-api-tokens` PVC mounted at `/data`. These
-are configured in `argocd-apps/apps/myaudi-api/` as of 2026-10-08. Preserve the
-PVC and existing credentials so a restart can reuse the saved Audi session.
-For rollback, restore the previous image tag in the GitOps Deployment; do not
-delete the token volume. Image publication and GitOps success alone do not
-prove Audi authentication: check the ArgoCD rollout and `/ready` separately.
+Before enabling deployment, verify one replica, `Recreate`, `HOME=/data`, and
+the existing token PVC mounted at `/data`. Preserve its credentials on rollback.
+Publication does not prove Audi authentication: check `/ready` separately.
+
+**Current HomeLab state (2026-12-01):** this service was retired on October 31.
+Its manifests are under `argocd-apps/retired/services/myaudi-api/`; no Deployment
+or Argo application is running. The `myaudi-api-tokens` PVC remains Bound.
+Reactivation is a separate operator decision, beginning with replicas zero per
+the retirement instructions, then provisioning and an explicit activation.
+
+## Browser session provisioning
+
+On a desktop with a browser, choose a private token directory and run:
+
+```bash
+install -d -m 700 ~/.local/share/myaudi-api
+export AUDI_TOKEN_FILE="$HOME/.local/share/myaudi-api/session.audi_connect_tokens.json"
+python main.py -c BE login --read-once
+```
+
+Credentials are saved atomically with mode 0600. Never commit, paste, log or
+upload that file in an issue. The API server does not host the browser callback;
+keep port 8080 local to the desktop, with no ingress or public forwarding.
+
+Before transferring the file over an authenticated channel to the existing
+server volume, stop all consumers of that session. Set its owner to the runtime
+UID (1000) and keep mode 0600. Use `AUDI_TOKEN_FILE` to point to the mounted file,
+or preserve the default `/data/.audi_connect_tokens.json` with `HOME=/data`.
+Start only one server replica, then stop using the desktop copy: refresh tokens
+may rotate and must not be shared by independent consumers. EU/Canada Auth0 does
+not require stored Audi username/password; the REST API still needs its API key.
+Keep the watcher disabled and the conservative cache/poll limits for validation.
 
 ## Kubernetes deployment
 
@@ -56,8 +82,8 @@ Sealed-secrets, NOT raw `kubectl create secret`. The plaintext never lands in an
 
 - Sealed-secret name: `audi-credentials` (namespace `myaudi-api`).
 - Required keys:
-  - `AUDI_USERNAME`
-  - `AUDI_PASSWORD`
+  - `AUDI_USERNAME` (US/CN password flow only)
+  - `AUDI_PASSWORD` (US/CN password flow only)
   - `AUDI_SPIN` (only if you want lock/unlock; otherwise omit and the server runs without those endpoints' write capability)
   - `AUDI_API_KEY` — strongly recommended; without it, all protected endpoints return 503
   - `AUDI_WEBHOOK_SECRET` — only if `AUDI_WEBHOOK_URL` is also set and you want signed webhooks

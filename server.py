@@ -75,6 +75,7 @@ from audi_connect.exceptions import (
     AudiConnectError,
     SpinRequiredError,
     DeviceGrantRejectedError,
+    BrowserLoginRequiredError,
     RefreshTokenRejectedError,
     VehicleUpdateError,
 )
@@ -224,6 +225,9 @@ class AudiClient:
     def _needs_refresh(self) -> bool:
         if not self.authenticated:
             return True
+        deadline = self._auth.auth0_refresh_deadline if self._auth is not None else None
+        if isinstance(deadline, (int, float)) and time.time() >= deadline:
+            return True
         return (time.time() - self._auth_time) > TOKEN_REFRESH_INTERVAL
 
     async def ensure_auth(self) -> bool:
@@ -266,6 +270,11 @@ class AudiClient:
                     # Only explicit invalid_grant permits starting a new login.
                     self._auth._reset_auth_state()
                     self._auth = None
+                except BrowserLoginRequiredError as e:
+                    log.error("Authentication needs operator intervention: %s", e)
+                    self._auth_blocked = True
+                    self.authenticated = False
+                    return False
                 except Exception as e:
                     log.warning("Token refresh failed (%s) — preserving session and backing off", e)
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
@@ -328,7 +337,7 @@ class AudiClient:
                 self._auth_retry_at = time.monotonic() + max(
                     UPSTREAM_RETRY_INTERVAL, self._auth.retry_after,
                 )
-            if isinstance(e, DeviceGrantRejectedError):
+            if isinstance(e, (DeviceGrantRejectedError, BrowserLoginRequiredError)):
                 # Repeating the same rejected client/grant cannot help. An
                 # operator can retry after correcting config and restarting.
                 self._auth_blocked = True
@@ -532,7 +541,8 @@ async def lifespan(app: FastAPI):
     the pod mid-approval. `/ready` reports 503 until `client.authenticated` flips.
     """
     global _watcher_task, _login_task
-    if not AUDI_USERNAME or not AUDI_PASSWORD:
+    from audi_connect.auth0 import uses_auth0
+    if not uses_auth0(AUDI_COUNTRY) and (not AUDI_USERNAME or not AUDI_PASSWORD):
         log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
     else:
         # Go through ensure_auth (lock-protected, refresh-aware) rather than

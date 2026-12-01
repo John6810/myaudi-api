@@ -84,7 +84,9 @@ async def test_cold_start_refusal_stops_before_approval(
             mock.post(endpoint, status=403, payload=payload)
 
             with pytest.raises(DeviceGrantRejectedError) as exc:
-                await auth.login("unused@example.com", "unused-password", on_verification=callback)
+                # The retired grant remains testable at the low-level protocol
+                # layer, but EU cold starts must no longer invoke it.
+                await auth._oauth.login_device_code(on_verification=callback)
 
             request = mock.requests[("POST", URL(endpoint))][0]
             assert parse_qs(request.kwargs["data"]) == {

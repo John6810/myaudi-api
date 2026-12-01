@@ -27,6 +27,7 @@ class AudiVehicleClient:
         country: str,
         language: str,
         api_level: int,
+        auth_method: str = "idk",
     ):
         self._api = api
         self._endpoints = endpoints
@@ -38,6 +39,7 @@ class AudiVehicleClient:
         self._language = language
         self._type = "Audi"
         self._api_level = api_level
+        self._auth_method = auth_method
 
     async def get_vehicle_list(self) -> list[dict]:
         """Fetch the list of vehicles from the GraphQL API."""
@@ -119,6 +121,9 @@ class AudiVehicleClient:
 
     async def get_tripdata(self, vin: str, kind: str) -> dict:
         """Fetch trip statistics (short-term or long-term)."""
+        if self._auth_method == "auth0":
+            # Auth0 has no MBB session. Do not send its bearer to legacy hosts.
+            return {}
         self._api.use_token(self._vw_token)
         headers = {
             "Accept": "application/json",

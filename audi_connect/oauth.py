@@ -116,7 +116,7 @@ class AudiOAuth:
 
     # --- Main login flow ---
 
-    async def _fetch_login_config(self) -> dict:
+    async def _fetch_login_config(self, discover_oidc: bool = True) -> dict:
         """Steps 1-3: market config, dynamic config, OpenID discovery.
 
         Shared by both the password and device-code login paths. Returns the
@@ -170,7 +170,7 @@ class AudiOAuth:
 
         # Step 3: Get OpenID configuration
         _LOGGER.debug("Step 3: Fetching OpenID configuration...")
-        openidcfg_json = await self._api.request("GET", openidcfg_url, None)
+        openidcfg_json = await self._api.request("GET", openidcfg_url, None) if discover_oidc else {}
 
         authorization_endpoint = "https://identity.vwgroup.io/oidc/v1/authorize"
         if "authorization_endpoint" in openidcfg_json:
@@ -197,7 +197,7 @@ class AudiOAuth:
     async def login(self, user: str, password: str) -> dict:
         """Password (authorization-code) login flow — non-device-code regions only.
 
-        EU regions must use login_device_code() instead: Audi enforces Play
+        EU/Canada sessions now use browser Auth0 (see auth0.py): Audi enforces Play
         Integrity attestation on the code-exchange step (step 9) there, which
         returns "invalid assertion headers". Returns a dict with all tokens and
         OAuth state needed by the client.

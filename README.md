@@ -31,7 +31,7 @@ Based on the open-source [audiconnect/audi_connect_ha](https://github.com/audico
 In-depth technical reference is in [`docs/`](docs/README.md):
 
 - [Architecture](docs/architecture.md) — module layout, layered design
-- [OAuth flow](docs/oauth-flow.md) — the 13-step authentication
+- [OAuth flow](docs/oauth-flow.md) — browser Auth0 and legacy authentication
 - [Auth lifecycle](docs/auth-lifecycle.md) — refresh vs login
 - [API reference](docs/api-reference.md) — REST + CLI
 - [Observability](docs/observability.md) — metrics, health, logs
@@ -40,21 +40,25 @@ In-depth technical reference is in [`docs/`](docs/README.md):
 
 ## Quick Start
 
-> **EU authentication status (2026-10-01):** Audi/VW is refusing new device-code
-> logins for this client (`unauthorized_client`), before any user sign-in. This
-> does not indicate bad credentials or an incorrect S-PIN. No reliable EU login
-> from scratch is currently verified for this API. Keep an existing
-> `~/.audi_connect_tokens.json`: valid refresh tokens may still work. Forcing the
-> password flow is not a workaround because of Play Integrity attestation.
-> See [EU login limitations and upstream findings](docs/oauth-flow.md#eu-login-status-2026-10-01).
+> **EU/Canada authentication (2026-12-01):** browser Auth0/PKCE login is now
+> supported, following [majd's upstream fix #905](https://github.com/audiconnect/audi_connect_ha/pull/905).
+> Sign in locally once, then reuse the saved refresh token. The unattended server
+> never starts a browser or retries the rejected device grant. Legacy trip data
+> is unavailable with Auth0. See [OAuth details](docs/oauth-flow.md).
 
 ```bash
 git clone https://github.com/John6810/myaudi-api.git
 cd myaudi-api
 pip install -r requirements.txt
-python main.py setup          # Interactive — creates .env file
-python main.py status --brief # Quick check
+python main.py -c BE login --read-once  # Browser on this computer; one status read
+python main.py -c BE status --brief    # Reuse the saved session
 ```
+
+The callback is registered as `http://localhost:8080/myaudi-callback`. Keep the
+command running while signing in; it stops after ten minutes without approval.
+Do not paste callback URLs or tokens into chat, issues or logs. For US/CN, use
+`python main.py setup` and the existing password flow instead. For headless
+servers, see [secure token provisioning](docs/deployment.md#browser-session-provisioning).
 
 ## CLI Usage
 
@@ -88,8 +92,9 @@ AUDI_WEBHOOK_URL=https://n8n.example.com/webhook/audi
 
 | Variable | Description | Default |
 |---|---|---|
-| `AUDI_USERNAME` | myAudi account email | (required) |
-| `AUDI_PASSWORD` | Password | (required) |
+| `AUDI_USERNAME` | myAudi account email (password flow only) | required for US/CN |
+| `AUDI_PASSWORD` | Password (password flow only) | required for US/CN |
+| `AUDI_TOKEN_FILE` | Private token file; one writer only | `~/.audi_connect_tokens.json` |
 | `AUDI_COUNTRY` | Country code (DE, FR, US, etc.) | `DE` |
 | `AUDI_SPIN` | S-PIN for lock/unlock | (optional) |
 | `AUDI_API_LEVEL` | `0` = legacy MBB, `1` = new CARIAD API | `1` |
@@ -407,33 +412,28 @@ myaudi-api/
 python -m pytest tests/ -v
 ```
 
-341 tests covering: authentication flow, OAuth helpers, OAuthState dataclass + token persistence, vehicle data parsing, action validation, idempotent-only retry policy, parallel fetching, error formatting, enums, state watcher, integration tests with mocked HTTP, URL building / home-region cache, log secret redaction, X-API-Key dependency, /metrics + /ready + request-id middleware.
+Offline regression tests cover: authentication flow, OAuth helpers, OAuthState dataclass + token persistence, vehicle data parsing, action validation, idempotent-only retry policy, parallel fetching, error formatting, enums, state watcher, integration tests with mocked HTTP, URL building / home-region cache, log secret redaction, X-API-Key dependency, /metrics + /ready + request-id middleware.
 
 ## How It Works
 
-Authentication first tries the persisted session and refreshes stale access
-tokens. When a full login is needed, the OAuth2/OIDC flow is region-dependent:
+Authentication first restores the persisted session and refreshes stale access
+tokens. EU/Canada sessions are provisioned explicitly with `python main.py login`:
+market configuration, browser authorization with PKCE/state, one code exchange,
+then a vehicle-list read. Auth0 tokens are used directly for CARIAD and GraphQL;
+refresh goes only to `group.identity.vwgroup.io/oauth/token`, without IDK/MBB
+exchanges. US/CN and existing legacy caches retain their earlier token flow.
 
-1. Fetch Audi market configuration
-2. OpenID Connect discovery
-3. EU: request a device code, show the approval URL, and poll for an IDK token **only if the provider accepts the grant** (see the EU limitation above)
-4. US/CA/CN: PKCE challenge, email/password HTML forms, and authorization-code exchange for an IDK token
-5. Both paths converge on the same session setup below
-6. Obtain the AZS (Audi) token
-7. Register MBB OAuth client (VW Group)
-8. Obtain and refresh the MBB token
+Tokens are atomically saved with owner-only permissions (0600 on Unix). The
+server refreshes on demand, normally after 45 minutes or earlier near expiry. Keep one process per token
+file: refresh tokens may rotate. Transient failures preserve the cache and back
+off; an explicit refresh-token refusal requires a new browser login for EU/Canada.
+A persistence failure stops automatic authentication attempts. No password/device
+grant fallback runs for a missing EU/Canada session. See [auth lifecycle](docs/auth-lifecycle.md).
 
-Three tokens are managed in parallel:
-- **IDK/CARIAD**: for the new vehicle API
-- **AZS**: for the Audi GraphQL API (vehicle list)
-- **MBB/VW**: for the legacy API (trips, lock/unlock)
-
-Tokens are cached locally (`~/.audi_connect_tokens.json`, 30-day maximum cache age,
-restricted file permissions on Unix). This file includes refresh tokens; access
-tokens expire sooner and are refreshed on restore. The API server refreshes
-tokens automatically every 45 minutes. Preserve the token file across restarts;
-transient refresh failures preserve the session and back off. Only an explicit
-refresh-token refusal permits full login, which may be blocked in EU. Existing sessions are not guaranteed to remain valid.
+Cloud status reads return the latest telemetry available to Audi; they do not
+force the car to wake up. Remote actions and individual fields depend on the
+vehicle and its subscriptions. Auth0 uses modern CARIAD actions; legacy trips
+are skipped because the new session has no MBB token.
 
 ## Dependencies
 

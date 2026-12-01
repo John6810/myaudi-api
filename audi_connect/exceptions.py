@@ -13,6 +13,10 @@ class DeviceGrantRejectedError(AuthenticationError):
     """Audi/VW refused this client's device grant before user authentication."""
 
 
+class BrowserLoginRequiredError(AuthenticationError):
+    """An operator must complete the local browser login; never retry unattended."""
+
+
 class TokenRefreshError(AudiConnectError):
     """Raised when token refresh fails."""
 
