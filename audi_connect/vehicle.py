@@ -498,6 +498,18 @@ class AudiVehicle:
     # --- Maintenance ---
 
     @property
+    def warning_lights(self) -> dict:
+        """Warning lamps from the last shared read; no extra provider request."""
+        state = self._get_state("warningLights")
+        items = state["value"] if state else None
+        return {
+            "available": items is not None,
+            "count": len(items) if items is not None else None,
+            "items": items,
+            "captured_at": state.get("measure_time") if state else None,
+        }
+
+    @property
     def service_inspection_days(self) -> Optional[int]:
         field = self._get_field("MAINTENANCE_INTERVAL_TIME_TO_INSPECTION")
         return parse_int(field.value) if field else None
@@ -683,6 +695,7 @@ class AudiVehicle:
         data["doors_trunk"] = self.doors_trunk_status
         data["windows"] = "Open" if self.any_window_open else "Closed"
         data["access"] = self.access_state
+        data["warning_lights"] = self.warning_lights
         if self.hood_open:
             data["hood"] = "Open"
 

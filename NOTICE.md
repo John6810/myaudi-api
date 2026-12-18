@@ -6,6 +6,12 @@ GitHub contributor **majd**, published in
 commit `b4f90ac3e34cdc76dc522eb58a4364578c550aad` (MIT license).
 The local callback receiver and standalone session integration are specific to this project.
 
+Warning-light payload semantics (including the empty report when a lamp clears)
+are based on **nielsstoltze**'s
+[Audi Connect PR #929](https://github.com/audiconnect/audi_connect_ha/pull/929)
+(MIT license). The standalone API parser and shared REST sensor use that evidence
+without adding provider requests.
+
 MIT License
 
 Copyright (c) 2019 Arjen van Rhijn @arjenvrh

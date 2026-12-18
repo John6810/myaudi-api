@@ -112,6 +112,10 @@ class VehicleDataResponse:
         self._try_append_state(data, "climatisationState", -1, ["climatisation", "climatisationStatus", "value", "climatisationState"])
         self._try_append_state(data, "remainingClimatisationTime", -1, ["climatisation", "climatisationStatus", "value", "remainingClimatisationTime_min"])
 
+        # Already included in the existing selective-status request. Parse last
+        # so an empty warnings value cannot mask an outage of all other jobs.
+        self._append_warning_lights(data)
+
         # Build O(1) indexes from the lists. The lists remain authoritative
         # (some callers iterate them) — the dicts are a read-side cache.
         self._fields_by_name = {f.name: f for f in self.data_fields if f.name}
@@ -126,6 +130,48 @@ class VehicleDataResponse:
     def get_legacy_access_field(self, name: str) -> Optional["Field"]:
         """Return the compatibility view used by pre-structured access helpers."""
         return self._legacy_access_fields_by_name.get(name)
+
+    def _append_warning_lights(self, data: dict) -> None:
+        """Keep 'no warnings' distinct from missing, errored or malformed data."""
+        job = data.get("vehicleHealthWarnings")
+        if not isinstance(job, dict) or job.get("error"):
+            return
+        report = job.get("warningLights")
+        if not isinstance(report, dict) or report.get("error"):
+            return
+        value = report.get("value")
+        if not isinstance(value, dict):
+            return
+        if "warningLights" not in value and value.keys() - {"carCapturedTimestamp"}:
+            return
+        # Audi uses {} when a previously active lamp goes out. An explicit
+        # null or a non-list is unreadable, not proof that the car is clear.
+        lamps = value.get("warningLights", [])
+        if not isinstance(lamps, list) or any(not isinstance(lamp, dict) for lamp in lamps):
+            return
+
+        def has_error(node):
+            if isinstance(node, dict):
+                return bool(node.get("error")) or any(has_error(v) for v in node.values())
+            if isinstance(node, list):
+                return any(has_error(v) for v in node)
+            return False
+
+        if not self.data_fields and not self.states and has_error(data):
+            return
+        # Only small, useful fields reach the API/HA recorder, never the base64
+        # SVG icon or unrelated provider metadata. Preserve an unnamed lamp as
+        # an item instead of silently understating the count.
+        warnings = [
+            {key: val for key in ("text", "category", "priority")
+             if isinstance(val := lamp.get(key), (str, int)) and not isinstance(val, bool)}
+            for lamp in lamps
+        ]
+        timestamp = value.get("carCapturedTimestamp")
+        self.states.append({
+            "name": "warningLights", "value": warnings,
+            "measure_time": timestamp if isinstance(timestamp, str) else None,
+        })
 
     def _get_from_json(self, json_data: dict, loc: list[str]) -> Any:
         child = json_data

@@ -93,6 +93,25 @@ Windows and sunroof do not affect `state` or whether the vehicle can accept a lo
 
 Combined door fields now use explicit structured telemetry: missing or contradictory data is `Unknown`. The Home Assistant `doors_locked` sensor returns `null` for unknown locks. The goodnight check emits `lock_unknown` with `checks.locked: null`. Action confirmation also requires telemetry captured after the command was sent.
 
+The `/status` dashboard also exposes `warning_lights` from the already requested
+`vehicleHealthWarnings.warningLights.value` job. No new Audi endpoint or polling
+cycle is used:
+
+```json
+{"warning_lights": {"available": true, "count": 0, "items": [], "captured_at": null}}
+```
+
+Each active item contains only the supplied `text`, `category` and `priority`;
+SVG icons and other metadata are omitted. `captured_at` is Audi's report timestamp
+when supplied, not the time HA queried the API. An explicit empty report means
+zero warnings. Missing, errored or malformed reports return `available: false`
+and null count/items/time. An empty warning report alongside errors in all other
+readings is also unavailable. Consumers must not display these cases as zero.
+Provider priorities are passed through without inventing a severity mapping.
+
+See the upstream payload evidence in
+[Audi Connect PR #929](https://github.com/audiconnect/audi_connect_ha/pull/929).
+
 ### `GET /brief`
 
 - Auth: `X-API-Key`.
