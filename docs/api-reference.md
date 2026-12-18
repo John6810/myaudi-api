@@ -104,7 +104,9 @@ cycle is used:
 Each active item contains only the supplied `text`, `category` and `priority`;
 SVG icons and other metadata are omitted. `captured_at` is Audi's report timestamp
 when supplied, not the time HA queried the API. An explicit empty report means
-zero warnings. Missing, errored or malformed reports return `available: false`
+zero warnings, including Q4 reports containing only `carCapturedTimestamp` and
+`mileage_km` ([Q4 payload](https://github.com/audiconnect/audi_connect_ha/discussions/338)).
+Missing, errored or malformed reports return `available: false`
 and null count/items/time. An empty warning report alongside errors in all other
 readings is also unavailable. Consumers must not display these cases as zero.
 Provider priorities are passed through without inventing a severity mapping.

@@ -42,6 +42,12 @@ def test_reported_empty_value_is_zero(value):
         "available": True, "count": 0, "items": [], "captured_at": None}
 
 
+def test_q4_report_with_timestamp_and_mileage_but_no_lamps():
+    # https://github.com/audiconnect/audi_connect_ha/discussions/338
+    result = vehicle(payload({"carCapturedTimestamp": STAMP, "mileage_km": 12357})).warning_lights
+    assert result == {"available": True, "count": 0, "items": [], "captured_at": STAMP}
+
+
 @pytest.mark.parametrize("data", [
     {}, {"vehicleHealthWarnings": None}, {"vehicleHealthWarnings": {"error": "failed"}},
     {"vehicleHealthWarnings": {"warningLights": {"error": {"message": "failed"}}}},

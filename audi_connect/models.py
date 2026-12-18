@@ -142,7 +142,9 @@ class VehicleDataResponse:
         value = report.get("value")
         if not isinstance(value, dict):
             return
-        if "warningLights" not in value and value.keys() - {"carCapturedTimestamp"}:
+        # Q4 reports an empty lamp list as capture time + mileage, without a
+        # warningLights key (public Q4 payloads in upstream discussion #338).
+        if "warningLights" not in value and value.keys() - {"carCapturedTimestamp", "mileage_km"}:
             return
         # Audi uses {} when a previously active lamp goes out. An explicit
         # null or a non-list is unreadable, not proof that the car is clear.
