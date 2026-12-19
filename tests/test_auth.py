@@ -57,6 +57,23 @@ class TestAudiAuthDelegates:
 
 
 class TestTokenRestore:
+    @pytest.mark.asyncio
+    async def test_overdue_cache_without_grant_is_not_reused(self):
+        cached = _make_tokens()
+        cached["saved_at"] = time.time() - 2800
+        del cached["bearer_token"]["refresh_token"]
+        store = _make_token_store(cached=cached)
+        auth = AudiAuth(MagicMock(), country="DE", token_store=store)
+        auth._oauth = AsyncMock()
+        auth._oauth.login_device_code.return_value = _make_tokens()
+        with patch.object(AudiVehicleClient, "get_vehicle_list", AsyncMock(return_value=[])) as listing:
+            await auth.login("demo", "dummy", refresh_after=2700)
+        auth._oauth.refresh_tokens.assert_not_awaited()
+        auth._oauth.login_device_code.assert_awaited_once()
+        listing.assert_awaited_once()
+        store.clear.assert_not_called()
+        store.save.assert_called_once()
+
     def test_restore_from_cache(self):
         api = MagicMock()
         api.set_xclient_id = MagicMock()

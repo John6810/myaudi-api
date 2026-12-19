@@ -13,6 +13,7 @@ from audi_connect.vehicle import AudiVehicle
 
 def make_vehicle(name):
     auth = AsyncMock()
+    auth.token_age_seconds = 0
     auth.get_stored_vehicle_data.return_value = {
         "fuelStatus": {"rangeStatus": {"value": {
             "totalRange_km": 200, "carCapturedTimestamp": "2026-01-01T12:00:00Z",

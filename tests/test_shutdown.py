@@ -87,7 +87,7 @@ async def test_reopening_lifespan_cannot_reuse_closed_session(monkeypatch):
         client._session = AsyncMock()
         sessions.append(client._session)
         client.authenticated = True
-        client._auth_time = server.time.time()
+        client._auth_time = server.monotonic()
         return True
 
     monkeypatch.setattr(client, "login", login)

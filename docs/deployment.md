@@ -105,7 +105,7 @@ startupProbe:
   failureThreshold: 12  # 2 min budget for the OAuth 13-step on cold start
 ```
 
-Once added, kubelet will only route traffic to the pod after `/ready` returns 200 (i.e. after the first successful login), and the cold-start budget covers the worst-case OAuth latency.
+Once added, the readiness probe keeps the Pod out of service before authentication and during the 15-minute OAuth cooldown. After a temporary refresh failure, the probe allows requests again at the deadline so that the next request can retry. The probe itself never contacts Audi.
 
 ## ServiceMonitor — status: PENDING
 

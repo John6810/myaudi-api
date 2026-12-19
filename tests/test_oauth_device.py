@@ -62,7 +62,8 @@ class TestNotifyVerification:
     async def test_server_approval_private_before_filtering(self, monkeypatch):
         import server
 
-        async def login(*args, on_verification):
+        async def login(*args, on_verification, refresh_after):
+            assert refresh_after == server.TOKEN_REFRESH_INTERVAL
             on_verification({
                 "verification_uri": "https://private.invalid/approve",
                 "verification_uri_complete": "https://private.invalid/approve?user_code=private-marker",
@@ -75,6 +76,7 @@ class TestNotifyVerification:
         client._session = MagicMock()
         auth = MagicMock()
         auth.login = login
+        auth.token_age_seconds = 0
         monkeypatch.setattr(server, "AudiAuth", MagicMock(return_value=auth))
         with patch.object(server.log, "warning") as warn:
             assert await client.login()

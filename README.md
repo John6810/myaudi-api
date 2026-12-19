@@ -196,7 +196,7 @@ The `/metrics`, `/health` and `/ready` endpoints are excluded from HTTP request 
 #### Probes
 
 - `GET /health` — liveness. Returns 200 even when Audi Connect is degraded (don't kill the pod just because upstream is down).
-- `GET /ready` — readiness. Returns 503 until the service has successfully authenticated to Audi Connect.
+- `GET /ready` — readiness. Returns 503 before authentication and during the 15-minute OAuth cooldown. The probe makes no upstream requests.
 
 #### Request correlation
 
@@ -207,7 +207,7 @@ Every request gets an `X-Request-ID` header (provided by the client if present, 
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/health` | public | Liveness check + cache info. 200 even when Audi is degraded. |
-| `GET` | `/ready` | public | Readiness probe. 503 until authenticated to Audi Connect. |
+| `GET` | `/ready` | public | Readiness probe. 503 when unauthenticated or during OAuth cooldown. |
 | `GET` | `/metrics` | public | Prometheus metrics in text format. |
 | `GET` | `/vehicles` | X-API-Key | List vehicles |
 | `GET` | `/status` | X-API-Key | Full vehicle status (optional `?vin=`) |

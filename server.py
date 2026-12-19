@@ -230,7 +230,7 @@ class AudiClient:
         self._auth: AudiAuth | None = None
         self.vehicles: list[AudiVehicle] = []
         self.authenticated = False
-        self._auth_time = 0.0
+        self._auth_time = 0.0  # Monotonic origin of the current token set.
         self._auth_retry_after = 0.0
         self._auth_lock = asyncio.Lock()
         self._cache: dict[AudiVehicle, _CacheEntry] = {}
@@ -241,7 +241,11 @@ class AudiClient:
     def _needs_refresh(self) -> bool:
         if not self.authenticated:
             return True
-        return (time.time() - self._auth_time) > TOKEN_REFRESH_INTERVAL
+        return (monotonic() - self._auth_time) >= TOKEN_REFRESH_INTERVAL
+
+    @property
+    def auth_cooling_down(self) -> bool:
+        return monotonic() < self._auth_retry_after
 
     async def ensure_auth(self) -> bool:
         """Login if needed (expired or missing). Thread-safe via lock.
@@ -255,10 +259,10 @@ class AudiClient:
             if not self._needs_refresh():
                 return True
             # Recheck inside the lock so queued requests share the same failure.
-            if monotonic() < self._auth_retry_after:
+            if self.auth_cooling_down:
                 return False
             if self._auth is not None and self.authenticated:
-                elapsed = int(time.time() - self._auth_time)
+                elapsed = int(monotonic() - self._auth_time)
                 try:
                     # force=True: our refresh interval (45min) is shorter than
                     # the MBB expiry the freshness gate keys on (1h). Without
@@ -267,7 +271,7 @@ class AudiClient:
                     # threshold — tokens silently died at the 1h mark and every
                     # Audi call 401'd until a pod restart. Seen in prod.
                     if await self._auth.refresh_tokens(elapsed, force=True):
-                        self._auth_time = time.time()
+                        self._auth_time = monotonic()
                         log.info("Tokens refreshed (no full re-login)")
                         audi_auth_refresh_total.labels(result="refresh_success").inc()
                         return True
@@ -307,13 +311,15 @@ class AudiClient:
                 )
 
             vehicle_list = await self._auth.login(
-                AUDI_USERNAME, AUDI_PASSWORD, on_verification=_on_verification
+                AUDI_USERNAME, AUDI_PASSWORD, on_verification=_on_verification,
+                refresh_after=TOKEN_REFRESH_INTERVAL,
             )
             self.vehicles = [AudiVehicle(self._auth, v) for v in vehicle_list]
             self._cache.clear()
 
+            # A successful inventory lookup can reuse tokens issued well before startup.
+            self._auth_time = monotonic() - self._auth.token_age_seconds
             self.authenticated = True
-            self._auth_time = time.time()
             log.info("Authenticated — %d vehicle(s)", len(self.vehicles))
             audi_auth_refresh_total.labels(result="success").inc()
             audi_backend_request_duration_seconds.labels(endpoint="login").observe(time.time() - t0)
@@ -685,9 +691,11 @@ async def health(request: Request):
 # --- Readiness ---
 @app.get("/ready")
 async def ready(request: Request):
-    """Readiness probe — strict. 503 if not authenticated to Audi Connect."""
+    """Passive probe. Allow demand-driven recovery once the cooldown expires."""
     if not client.authenticated:
         raise HTTPException(status_code=503, detail="Not authenticated to Audi Connect")
+    if client.auth_cooling_down:
+        raise HTTPException(status_code=503, detail="Authentication temporarily unavailable")
     return {"status": "ready"}
 
 

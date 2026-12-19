@@ -1,7 +1,6 @@
 """Tests for the AudiClient.ensure_auth refresh-first flow in server.py."""
 
 import asyncio
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,7 +14,7 @@ def client_in_refresh_window(monkeypatch):
     """Pre-authenticated AudiClient whose token-refresh window has elapsed."""
     c = api_module.AudiClient()
     monkeypatch.setattr(c, "authenticated", True)
-    monkeypatch.setattr(c, "_auth_time", time.time() - (api_module.TOKEN_REFRESH_INTERVAL + 60))
+    monkeypatch.setattr(c, "_auth_time", api_module.monotonic() - (api_module.TOKEN_REFRESH_INTERVAL + 60))
     monkeypatch.setattr(c, "_auth", MagicMock())
     return c
 
@@ -24,8 +23,8 @@ class TestEnsureAuthRefreshFirst:
     @pytest.mark.asyncio
     async def test_shared_cooldown_after_refresh_outage(self, client_in_refresh_window, monkeypatch):
         c = client_in_refresh_window
+        now = api_module.monotonic()
         last_success = c._auth_time
-        now = 100.0
         monkeypatch.setattr(api_module, "monotonic", lambda: now)
 
         async def outage(*args, **kwargs):
@@ -40,6 +39,9 @@ class TestEnsureAuthRefreshFirst:
         c._auth.refresh_tokens.assert_awaited_once()
         now += 899
         monkeypatch.setattr(api_module, "client", c)
+        with pytest.raises(api_module.HTTPException) as not_ready:
+            await api_module.ready(None)
+        assert not_ready.value.status_code == 503
         with pytest.raises(api_module.HTTPException) as unavailable:
             await api_module._require_auth()
         assert unavailable.value.status_code == 503
@@ -50,6 +52,7 @@ class TestEnsureAuthRefreshFirst:
         c._auth.refresh_tokens.return_value = True
         assert all(await asyncio.gather(*(c.ensure_auth() for _ in range(5))))
         assert c._auth.refresh_tokens.await_count == 2
+        assert await api_module.ready(None) == {"status": "ready"}
         c.login.assert_not_awaited()
 
     @pytest.mark.asyncio

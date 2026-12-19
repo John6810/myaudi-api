@@ -67,6 +67,19 @@ def test_ready_returns_200_when_authenticated(tc, monkeypatch):
     assert response.json() == {"status": "ready"}
 
 
+def test_ready_during_cooldown_is_passive_and_recovers_at_deadline(tc, monkeypatch):
+    client = api_module.client
+    monkeypatch.setattr(client, "authenticated", True)
+    monkeypatch.setattr(client, "_auth_retry_after", 1000)
+    now = 999
+    monkeypatch.setattr(api_module, "monotonic", lambda: now)
+    assert tc.get("/ready").status_code == 503
+    assert tc.get("/health").status_code == 200
+    now = 1000
+    assert tc.get("/ready").status_code == 200
+    client.ensure_auth.assert_not_awaited()
+
+
 def test_ready_does_not_require_api_key(tc, monkeypatch):
     # /ready is for kubelet — never returns 401, even without the key header.
     monkeypatch.setattr(api_module.client, "authenticated", True)
