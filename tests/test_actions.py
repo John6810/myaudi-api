@@ -1,10 +1,12 @@
 """Tests for audi_connect.actions module."""
 
-import pytest
+import json
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from audi_connect.actions import AudiVehicleActions
-from audi_connect.exceptions import SpinRequiredError
+from audi_connect.exceptions import ActionFailedError, SpinRequiredError
 
 
 def _make_actions(spin="1234", api_level=1):
@@ -50,6 +52,28 @@ class TestSecurityPinHash:
 
 class TestClimateControl:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("level,temp,expected", [
+        (1, 21.5, 21.5), (1, 21.0, 21), (0, 21.5, 2946),
+        (1, 21.55, 21.55), (0, 21.1, 2942),
+    ])
+    async def test_temperature_wire_precision(self, level, temp, expected):
+        actions = _make_actions(api_level=level)
+        await actions.start_climate_control("DEMO", temp_c=temp)
+        actions._api.request.assert_awaited_once()
+        data = json.loads(actions._api.request.await_args.kwargs["data"])
+        settings = data if level == 1 else data["action"]["settings"]
+        assert settings["targetTemperature"] == expected
+        assert isinstance(settings["targetTemperature"], type(expected))
+
+    @pytest.mark.asyncio
+    async def test_mbb_rejects_unrepresentable_temperature_before_lookup(self):
+        actions = _make_actions(api_level=0)
+        with pytest.raises(ActionFailedError, match="0.1"):
+            await actions.start_climate_control("DEMO", temp_c=21.55)
+        actions._endpoints.home_region_setter.assert_not_awaited()
+        actions._api.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_start_climate_cariad_api(self):
         actions = _make_actions(api_level=1)
         await actions.start_climate_control("WAUTEST", temp_c=22.0)
@@ -67,7 +91,6 @@ class TestClimateControl:
         assert call_args[0][0] == "POST"
         assert "climater/actions" in call_args[0][1]
         # Check temperature conversion: 21°C → 2941 deciKelvin
-        import json
         data = json.loads(call_args[1]["data"])
         assert data["action"]["settings"]["targetTemperature"] == 2941
 
@@ -111,7 +134,6 @@ class TestLockUnlock:
         args = actions._api.request.call_args
         assert args[0][0] == "POST"
         assert args[0][1].endswith("/vehicle/v1/vehicles/WAUTEST/access/lock")
-        import json
         assert json.loads(args[1]["data"]) == {"spin": "1234"}
         # IDK bearer token, not the legacy VW token; no rolesrights pre-call.
         assert args[1]["headers"]["Authorization"] == "Bearer bearer_test"

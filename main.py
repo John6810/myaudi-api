@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 
 from dotenv import load_dotenv
 
+from audi_connect.actions import validate_climate_precision
 from audi_connect.connection import connect_and_get_vehicles, create_session
 from audi_connect.exceptions import (
     AudiConnectError,
@@ -22,6 +23,7 @@ from audi_connect.exceptions import (
     CountryNotSupportedError,
     RequestTimeoutError,
     SpinRequiredError,
+    TemperaturePrecisionError,
     VehicleNotFoundError,
 )
 from audi_connect.watcher import check_vehicles
@@ -48,6 +50,8 @@ def _format_error(e: Exception, *, include_details: bool = True) -> str:
         return "Request timed out. Check the vehicle state before repeating an action."
     if isinstance(e, VehicleNotFoundError):
         return "Select exactly one matching vehicle with --vin or AUDI_DEFAULT_VIN."
+    if isinstance(e, TemperaturePrecisionError):
+        return str(e)
     if isinstance(e, AudiConnectError):
         if include_details:
             return f"Audi Connect error: {e}"
@@ -192,6 +196,8 @@ async def cmd_unlock(args):
 
 async def cmd_climate_start(args):
     """Start climate control."""
+    validate_climate_precision(args.temp, args.api_level)
+
     async def _start(vehicle, args):
         temp = args.temp or 21.0
         print(f"Starting climate control ({temp}°C)...")

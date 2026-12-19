@@ -243,6 +243,10 @@ command_line:
         - climatisation
 ```
 
+### Climate precision
+
+CARIAD preserves decimal Celsius inputs. Legacy MBB supports tenths (21.5 °C → 2946 decikelvin); finer values are rejected before sending (HTTP 422 or CLI error), not silently rounded.
+
 ## Authentication for REST API
 
 Added in PR #22.

@@ -69,6 +69,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from audi_connect.actions import validate_climate_precision
 from audi_connect.api import AudiAPI
 from audi_connect.auth import AudiAuth
 from audi_connect.exceptions import (
@@ -76,6 +77,7 @@ from audi_connect.exceptions import (
     RefreshTokenRejected,
     RequestTimeoutError,
     SpinRequiredError,
+    TemperaturePrecisionError,
 )
 from audi_connect.vehicle import AudiVehicle
 from audi_connect.watcher import check_vehicles
@@ -811,6 +813,10 @@ async def unlock_vehicle(request: Request, vin: str, confirm: bool = Query(False
 @app.post("/{vin}/climate/start", dependencies=[Depends(require_api_key)])
 @limiter.limit("5/minute")
 async def start_climate(request: Request, vin: str, temp: float = Query(21.0, ge=16, le=30, description="Temperature in C"), confirm: bool = Query(False)):
+    try:
+        validate_climate_precision(temp, AUDI_API_LEVEL)
+    except TemperaturePrecisionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:

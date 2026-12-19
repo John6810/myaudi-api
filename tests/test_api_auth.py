@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server as api_module
+from audi_connect.vehicle import AudiVehicle
 
 
 @pytest.fixture
@@ -23,6 +24,30 @@ def test_endpoint_returns_401_without_header(client_with_key):
     response = client_with_key.get("/brief")
     assert response.status_code == 401
     assert "Invalid or missing X-API-Key" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("level,temp,status", [(0, 21.5, 200), (1, 21.55, 200), (0, 21.55, 422)])
+def test_climate_precision_contract(client_with_key, monkeypatch, level, temp, status):
+    auth = AsyncMock()
+    car = AudiVehicle(auth, {"vin": "DEMO"})
+    backend = api_module.AudiClient()
+    backend.ensure_auth = AsyncMock(return_value=True)
+    backend.vehicles = [car]
+    monkeypatch.setattr(api_module, "client", backend)
+    monkeypatch.setattr(api_module, "AUDI_API_LEVEL", level)
+    response = client_with_key.post(
+        "/DEMO/climate/start", params={"temp": temp}, headers={"X-API-Key": "test-key"}
+    )
+    assert response.status_code == status
+    if status == 422:
+        auth.start_climate_control.assert_not_awaited()
+        assert not backend.latest_actions
+        assert "0.1" in response.json()["detail"]
+    else:
+        auth.start_climate_control.assert_awaited_once_with("DEMO", temp_c=temp)
+        assert response.json() == {
+            "status": "sent", "action": "climate_start", "vin": "DEMO", "temperature": temp,
+        }
 
 
 def test_endpoint_returns_401_with_wrong_key(client_with_key):

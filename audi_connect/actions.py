@@ -3,14 +3,19 @@
 import json
 import logging
 from hashlib import sha512
-from typing import Optional
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import SpinRequiredError
+from .exceptions import SpinRequiredError, TemperaturePrecisionError
 from .utils import to_byte_array
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def validate_climate_precision(temp_c: float, api_level: int) -> None:
+    """MBB's integer decikelvin format represents tenths of a degree only."""
+    if api_level != 1 and round(temp_c, 1) != temp_c:
+        raise TemperaturePrecisionError()
 
 
 class AudiVehicleActions:
@@ -24,7 +29,7 @@ class AudiVehicleActions:
         vw_token: dict,
         xclient_id: str,
         country: str,
-        spin: Optional[str],
+        spin: str | None,
         api_level: int,
     ):
         self._api = api
@@ -84,7 +89,7 @@ class AudiVehicleActions:
         if self._api_level == 1:
             data = json.dumps({
                 "climatisationMode": "comfort",
-                "targetTemperature": int(temp_c),
+                "targetTemperature": int(temp_c) if temp_c == int(temp_c) else temp_c,
                 "targetTemperatureUnit": "celsius",
                 "climatisationWithoutExternalPower": True,
                 "climatizationAtUnlock": False,
@@ -104,7 +109,8 @@ class AudiVehicleActions:
         else:
             # Legacy MBB API expects temperature in deciKelvin:
             # Celsius → Kelvin: +273.15, then ×10 for deciKelvin (e.g. 21°C → 2941)
-            target_temp = int(temp_c * 10 + 2731)
+            validate_climate_precision(temp_c, self._api_level)
+            target_temp = round(temp_c * 10) + 2731
             data = json.dumps({
                 "action": {
                     "type": "startClimatisation",
@@ -234,7 +240,7 @@ class AudiVehicleActions:
         b = bytes(pin + byte_challenge)
         return sha512(b).hexdigest().upper()
 
-    def _get_vehicle_action_header(self, content_type: str, security_token: Optional[str]) -> dict:
+    def _get_vehicle_action_header(self, content_type: str, security_token: str | None) -> dict:
         headers = {
             "User-Agent": AudiAPI.HDR_USER_AGENT,
             "X-App-Version": AudiAPI.HDR_XAPP_VERSION,

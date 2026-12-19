@@ -29,6 +29,13 @@ class ActionFailedError(AudiConnectError):
     """Raised when a vehicle action (lock, climate, etc.) fails."""
 
 
+class TemperaturePrecisionError(ActionFailedError):
+    """The selected vehicle API cannot represent this temperature."""
+
+    def __init__(self):
+        super().__init__("Legacy climate control requires increments of 0.1 °C.")
+
+
 class SpinRequiredError(AudiConnectError):
     """Raised when an action requires S-PIN but none was provided."""
 

@@ -36,6 +36,15 @@ def run_cli(monkeypatch, *args):
     main.main()
 
 
+def test_legacy_temperature_rejected_before_connection(car, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc:
+        run_cli(monkeypatch, "--api-level", "0", "climate-start", "--temp", "21.55")
+    assert exc.value.code == 1
+    assert "0.1" in capsys.readouterr().out
+    main.connect_and_get_vehicles.assert_not_awaited()
+    car.start_climatisation.assert_not_awaited()
+
+
 @pytest.mark.parametrize("command, method", [
     ("lock", "lock"), ("unlock", "unlock"),
     ("climate-start", "start_climatisation"), ("climate-stop", "stop_climatisation"),
