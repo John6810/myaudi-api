@@ -156,6 +156,10 @@ class TestLockUnlock:
     @pytest.mark.parametrize("operation", ["lock", "unlock"])
     async def test_legacy_challenge_and_dispatch_share_region(self, operation):
         actions = _make_actions(api_level=0)
+        # A failed discovery can return a fallback; a later lookup may recover.
+        first = "https://fallback.example.invalid"
+        recovered = "https://resolved.example.invalid"
+        actions._endpoints.home_region_setter.side_effect = [first, recovered, recovered]
         actions._api.request.side_effect = [
             {"securityPinAuthInfo": {"securityToken": "challenge-fixture",
                                      "securityPinTransmission": {"challenge": "abcd"}}},
@@ -163,7 +167,8 @@ class TestLockUnlock:
         ]
         await actions.set_vehicle_lock("demo", lock=operation == "lock")
         challenge, exchange, dispatch = actions._api.request.await_args_list
-        base = actions._endpoints.home_region_setter.return_value
+        actions._endpoints.home_region_setter.assert_awaited_once_with("DEMO")
+        base = first
         prefix = f"{base}/api/rolesrights/authorization/v2"
         assert challenge.args == (
             "GET", f"{prefix}/vehicles/DEMO/services/rlu_v1/operations/{operation.upper()}/security-pin-auth-requested",

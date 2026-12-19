@@ -67,8 +67,10 @@ class AudiVehicleActions:
             return
 
         # Legacy MBB (api_level 0): rolesrights challenge + hashed S-PIN + XML.
+        # Bind the challenge and both POSTs to one region, even on fallback.
+        home = await self._endpoints.home_region_setter(vin.upper())
         security_token = await self._get_security_token(
-            vin, "rlu_v1/operations/" + ("LOCK" if lock else "UNLOCK")
+            home, vin, "rlu_v1/operations/" + ("LOCK" if lock else "UNLOCK")
         )
         headers = self._get_vehicle_action_header(
             "application/vnd.vwg.mbb.RemoteLockUnlock_v1_0_0+xml", security_token
@@ -76,7 +78,7 @@ class AudiVehicleActions:
         await self._api.request(
             "POST",
             "{home}/api/bs/rlu/v1/vehicles/{vin}/{action}".format(
-                home=await self._endpoints.home_region_setter(vin.upper()),
+                home=home,
                 vin=vin.upper(),
                 action="lock" if lock else "unlock",
             ),
@@ -188,7 +190,7 @@ class AudiVehicleActions:
 
     # --- Security helpers ---
 
-    async def _get_security_token(self, vin: str, action: str) -> str:
+    async def _get_security_token(self, home: str, vin: str, action: str) -> str:
         headers = {
             "User-Agent": "okhttp/3.7.0",
             "X-App-Version": "3.14.0",
@@ -198,8 +200,7 @@ class AudiVehicleActions:
         }
         body = await self._api.request(
             "GET",
-            f"{await self._endpoints.home_region_setter(vin.upper())}"
-            f"/api/rolesrights/authorization/v2/vehicles/{vin.upper()}/services/{action}/security-pin-auth-requested",
+            f"{home}/api/rolesrights/authorization/v2/vehicles/{vin.upper()}/services/{action}/security-pin-auth-requested",
             headers=headers, data=None,
         )
         sec_token = body["securityPinAuthInfo"]["securityToken"]
@@ -218,8 +219,7 @@ class AudiVehicleActions:
         headers["Content-Type"] = "application/json"
         body = await self._api.request(
             "POST",
-            f"{await self._endpoints.home_region_setter(vin.upper())}"
-            "/api/rolesrights/authorization/v2/security-pin-auth-completed",
+            f"{home}/api/rolesrights/authorization/v2/security-pin-auth-completed",
             headers=headers, data=json.dumps(data),
             single_attempt=True,
         )

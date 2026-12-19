@@ -98,3 +98,7 @@ The table below covers `audi_connect/`. Public symbols are those re-exported by 
 ### Shutdown order
 
 The application cancels and joins its startup login and watcher before closing the HTTP session, even on exceptional exit. Shared region discovery survives a single reader cancellation but is stopped and awaited when its last reader leaves. Closing the client discards session-bound vehicles, data and action tracking.
+
+### MBB command region
+
+Legacy lock and unlock resolve the MBB write region once per attempt. A temporary fallback stays fixed for the challenge, exchange and final command, but is not cached for the next transaction.
