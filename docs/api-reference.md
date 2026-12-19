@@ -4,18 +4,20 @@ This document lists every public surface: REST endpoints exposed by `server.py`,
 
 ## REST API
 
-The FastAPI server is started with `uvicorn server:app --host 0.0.0.0 --port 8000`. Endpoints below derive from the `@app.get(...)` / `@app.post(...)` decorators in [server.py](../server.py).
+The server reads configuration from its process environment. For local use, inject your private settings with `uvicorn server:app --env-file .env --host 127.0.0.1 --port 8000`. Set a new random `AUDI_API_KEY` before starting it. Endpoints below derive from the `@app.get(...)` / `@app.post(...)` decorators in [server.py](../server.py).
 
 **Authentication**: every endpoint except `/health`, `/ready`, `/metrics` requires the `X-API-Key` header to match `AUDI_API_KEY`. See the [Authentication](#authentication-for-rest-api) section below.
 
-**Rate limiting**: per-IP via slowapi. `429 Too Many Requests` past the limit. `/health`, `/ready`, `/metrics` are not rate-limited.
+**Rate limiting**: per-IP via slowapi. `429 Too Many Requests` past the limit. `/health` allows 60/min; `/ready` and `/metrics` are not rate-limited. The public health probe does not disclose fleet details, even when supplied with a key.
 
 ### `GET /health`
 
+The deprecated `vehicles` field is always an empty array, not a fleet count. Use authenticated `GET /vehicles` for inventory.
+
 - Auth: public.
 - Rate limit: 60/min.
-- Returns: `{"status": "ok" | "degraded", "authenticated": bool, "vehicles": [{"vin", "model", "title"}], "cache_ttl": int, "cache_age": int|null, "timestamp": iso8601}`.
-- `status` is `"ok"` when authenticated to Audi, `"degraded"` otherwise. The endpoint always returns 200 — kubelet liveness must not kill the pod just because Audi is down.
+- Returns: `{"status": "ok" | "degraded", "authenticated": bool, "vehicles": [], "cache_ttl": int, "cache_age": int|null, "timestamp": iso8601}`.
+- `status` is `"ok"` when authenticated to Audi, `"degraded"` otherwise. Within the rate limit the endpoint returns 200 — kubelet liveness must not kill the pod just because Audi is down.
 
 ```bash
 curl http://localhost:8000/health
@@ -42,6 +44,12 @@ curl http://localhost:8000/health
 ```bash
 curl -H "X-API-Key: $AUDI_API_KEY" http://localhost:8000/vehicles
 ```
+
+### Vehicle cache
+
+The default data TTL is four hours (`AUDI_CACHE_TTL` in seconds), separate from OAuth renewal. Automatic refresh, invalidation and an explicit confirmation can trigger an earlier read. Reconnection clears the cache. An accepted command invalidates its target, as does a timeout, lost connection or cancellation during dispatch. A definite refusal does not invalidate a previously valid entry. A cache miss is not proof of a physical state change.
+
+For fleet reads, a partial response can include `unavailable` listing the vehicles whose requested data could not be served. With no usable result for the requested vehicles, expect HTTP 503. Check the returned data, not just the HTTP status.
 
 ### `GET /status`
 
@@ -91,7 +99,9 @@ Windows and sunroof do not affect `state` or whether the vehicle can accept a lo
 
 `doors_trunk` is a **legacy combined value** retained for compatibility. It can be `Open`, `Closed`, or `Locked` and must not be treated as a pure lock state; use `access` for new integrations.
 
-The Home Assistant sensor, server goodnight check, and action-confirmation logic continue to use legacy compatibility fields in this release. Migrating those consumers to structured access state is intentionally deferred to a separate change so this API addition does not alter their behavior.
+Home Assistant uses structured access telemetry. Action confirmations require fresh evidence from the relevant domain, not the legacy summary.
+
+Cold reads: position and last parking request GPS only; brief, watcher and Home Assistant request status and GPS; full status and confirmed REST actions also request both trip histories. Fresh domains are reused independently. Failed trip reads clear the previous trip and back off for 15 minutes; a 403 suppresses that vehicle’s affected history for 24 hours or until its client is recreated.
 
 ### `GET /brief`
 
@@ -99,9 +109,17 @@ The Home Assistant sensor, server goodnight check, and action-confirmation logic
 - Rate limit: 30/min.
 - Query: `?vin=<VIN>` (optional).
 - Returns: `{"vehicles": [brief]}` — `brief` is `AudiVehicle.get_brief()` (locked, position, range, battery/fuel).
-- `brief["locked"]` is a **legacy combined value** retained for compatibility. Despite its name, it can be `Open`, `Closed`, or `Locked`; use `/status` and its structured `access` object when lock and closure state must be distinguished.
+- `brief["locked"]` is a **legacy combined value** retained for compatibility. It can be `Open`, `Closed`, or `Locked`. Missing access data can also yield `Locked`; this is not confirmation. Use `/status` and its structured `access.state` (`unknown` when evidence is insufficient).
 
 ### `GET /position`
+
+Latitude and longitude may each be zero. A complete pair is required for map links, including in the CLI and brief; a missing component is not a zero coordinate.
+
+Only an upstream parking-position 404 is interpreted as movement (the existing
+convention, not a speed measurement). On timeout, other HTTP errors or a missing
+coordinate pair, coordinates are omitted, `is_moving` is false and the brief reports
+`Unknown`. The CLI reports an unavailable position. The low-level position
+client now propagates these failures instead of returning `None`.
 
 - Auth: `X-API-Key`.
 - Rate limit: 30/min.
@@ -110,7 +128,7 @@ The Home Assistant sensor, server goodnight check, and action-confirmation logic
 
 ### `GET /last-parked`
 
-Returns the last known parking position for a vehicle, with a Google Maps deep link. Reads from the 4h-cached state — no live Audi API call within the cache window.
+Returns the last known parking position for a vehicle, with a Google Maps deep link. Uses cached GPS data when available; a cold, expired or invalidated entry can trigger a position lookup.
 
 - Auth: `X-API-Key`.
 - Rate limit: 30/min.
@@ -127,7 +145,7 @@ Returns the last known parking position for a vehicle, with a Google Maps deep l
 }
 ```
 
-- Returns 404 when the vehicle has no parking position cached (moving, fetch failed, or first startup before the watcher completed a cycle).
+- Returns 404 when the vehicle has no parking position cached (moving or position unavailable).
 
 ```bash
 curl -H "X-API-Key: $AUDI_API_KEY" http://localhost:8000/last-parked
@@ -136,16 +154,29 @@ curl -H "X-API-Key: $AUDI_API_KEY" "http://localhost:8000/last-parked?vin=WAUXXX
 
 > Reverse geocoding (an `address` field via Nominatim) is planned for a future PR behind an `AUDI_REVERSE_GEOCODING=true` flag. See issue #8 "Nice to have".
 
+### Action confirmation
+
+All six POST routes support `?confirm=true`. After dispatch, the service waits five seconds and requests an updated dashboard for that vehicle unless a newer command in the same domain or a session change superseded it. The optional `vehicle_status` field is an observation, not an acknowledgement from the vehicle.
+
+| `status` | Meaning |
+|---|---|
+| `sent` | Dispatch succeeded; confirmation was not requested. |
+| `confirmed` | The relevant state is explicit, fresh and matches the request. |
+| `pending` | A fresh observation contradicts the request. |
+| `sent_unconfirmed` | Missing, stale, contradictory or unavailable evidence, or a superseded request. |
+
+A usable observation needs a timezone-aware capture time after dispatch and after the previous observation, no later than the check. Locks require all four doors and the liftgate to be closed and all lock states to agree. Climate and auxiliary heating use separate telemetry: a climate start accepts heating, cooling or ventilation; auxiliary heating requires heating. Stops require an explicit off state. A confirmation does not verify the exact setpoint or duration. Do not retry a command automatically on inconclusive evidence.
+
 ### `POST /{vin}/lock`
 
 - Auth: `X-API-Key` + `AUDI_SPIN` env var must be set on the server.
 - Rate limit: 5/min.
-- Query: `?confirm=true` to wait 5s, force-update, and verify `doors_trunk == "Locked"` in the response.
+- Query: `?confirm=true` to check fresh, uniformly locked and closed access telemetry.
 - Returns: `{"status": "sent" | "confirmed" | "pending" | "sent_unconfirmed", "action": "lock", "vin": ..., "vehicle_status"?: dashboard}`.
 
 ### `POST /{vin}/unlock`
 
-- Same shape as `/{vin}/lock` with `action: "unlock"` and the confirm check looking for `doors_trunk == "Closed"`.
+- Same shape as `/{vin}/lock` with `action: "unlock"` and confirmation requiring fresh, uniformly unlocked and closed access telemetry.
 - Note: this action is **not retried** at the metier layer (idempotent-only retry policy from PR #23). A failed unlock surfaces immediately as 500.
 
 ### `POST /{vin}/climate/start`
@@ -174,7 +205,7 @@ curl -H "X-API-Key: $AUDI_API_KEY" "http://localhost:8000/last-parked?vin=WAUXXX
 
 ## CLI commands
 
-Entry point: `python main.py <command> [flags]`. Global flags valid both before and after the subcommand: `-u/--username`, `-p/--password`, `-c/--country`, `--spin`, `--api-level`, `--vin`, `-v/--verbose`. Default values are read from environment variables (`AUDI_USERNAME`, `AUDI_PASSWORD`, etc.) — the `.env` file is loaded automatically via `python-dotenv`.
+Entry point: `python main.py [global flags] <command> [command flags]`. Only `-v/--verbose` is accepted on either side of the subcommand. Global flags: `-u/--username`, `-p/--password`, `-c/--country`, `--spin`, `--api-level`, `--vin`, `-v/--verbose`. Default values are read from environment variables (`AUDI_USERNAME`, `AUDI_PASSWORD`, etc.) — the `.env` file is loaded automatically via `python-dotenv`.
 
 | Command | Args | Description |
 |---|---|---|
@@ -201,9 +232,13 @@ python main.py watch --interval 1800
 
 ## HA command_line sensor
 
-`ha_sensor.py` runs the full connect+update cycle once and prints a JSON object to stdout. It is meant to be wired as a Home Assistant `command_line` sensor.
+`ha_sensor.py` connects once and reads status and GPS without trip histories and prints a JSON object to stdout. It is meant to be wired as a Home Assistant `command_line` sensor.
 
-The script reads the same environment variables as the CLI (loaded from `.env` next to the script). It always queries the **first** vehicle returned by `connect_and_get_vehicles()` — no VIN selection.
+Set `AUDI_DEFAULT_VIN` for a stable selection across fleet reordering. Matching ignores case and surrounding configuration whitespace; missing or duplicate matches fail without updating another vehicle. Without this setting the first vehicle is retained for compatibility (empty fleet: `{}`). Unavailable status produces a generic JSON error and exit 1. GPS failure alone leaves coordinates null.
+
+`doors_locked` requires all four doors and the liftgate to be explicitly closed and locked. `windows_closed` covers the four ordinary windows, not the roof. Both fields can be JSON `null` when evidence is incomplete; do not treat unknown or stale data as secure.
+
+The script reads the same environment variables as the CLI (loaded from `.env` next to the script). Duplicate door or ordinary window records make the respective sensor field unknown.
 
 Fields in the JSON: `vin`, `model`, `mileage`, `range`, `battery_soc`, `charging_state`, `plug_state`, `latitude`, `longitude`, `doors_locked`, `windows_closed`, `climatisation`. On error, prints `{"error": "<message>"}` and exits 1.
 
@@ -230,6 +265,14 @@ command_line:
         - windows_closed
         - climatisation
 ```
+
+Empty HTTP 200/202 or 204 acknowledgements for final commands mean dispatch, not physical confirmation. A malformed or interrupted success body returns `sent_unconfirmed` and invalidates the target cache without replay. Check the actual state before repeating a command. Token exchanges still require their response data.
+
+Action failures use a generic HTTP 500 `detail` rather than upstream response text. A failure is not proof of rejection. Vehicle and parking lookup errors no longer echo identifiers or list the fleet. Use authenticated `GET /vehicles` for inventory.
+
+### Climate precision
+
+CARIAD preserves decimal Celsius inputs. Legacy MBB supports tenths (21.5 °C → 2946 decikelvin); finer values are rejected before sending (HTTP 422 or CLI error), not silently rounded.
 
 ## Authentication for REST API
 
@@ -276,9 +319,11 @@ X-Audi-Signature: sha256=<hex>
 
 Where the hex is `HMAC-SHA256(secret, raw_request_body)`. The receiver MUST verify against the **raw** body (n8n: enable "raw body" on the webhook node before validating). The `state` dict above is the same shape as `AudiVehicle.get_brief()`.
 
+The CLI and watcher use `Unknown` rather than the historical `Locked` fallback for missing, contradictory or duplicate access data. REST compatibility fields are unchanged; use structured access telemetry for decisions.
+
 ### goodnight_check event
 
-Sent by the background watcher at `AUDI_GOODNIGHT_HOUR` (local time, using the `TZ` env var) when a vehicle is unlocked or has its charging cable disconnected. Fires once per day at the configured hour. **Not sent when everything is fine** — alert-only, no "all good" notification.
+Sent by the background watcher at `AUDI_GOODNIGHT_HOUR` (local time, using the `TZ` env var) when a vehicle is unlocked, its lock state cannot be established (`lock_unknown`, `checks.locked: null`), or its charging cable is disconnected. Fires once per day at the configured hour. **Not sent when everything is fine** — alert-only, no "all good" notification.
 
 Requires `AUDI_WATCH_INTERVAL > 0` (the goodnight check piggybacks on the watcher loop) and `AUDI_GOODNIGHT_HOUR ∈ [1, 23]`.
 

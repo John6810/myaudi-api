@@ -33,5 +33,8 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Claude local overrides (shared config in .claude/ is committed)
+# Private overrides and local credentials
 .claude/settings.local.json
+.env.*
+!.env.example
+.codex/*.local.toml

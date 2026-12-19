@@ -1,0 +1,6 @@
+name = "documentation"
+description = "README, guides API et changelog"
+developer_instructions = '''
+Respecte AGENTS.md. Réponds en français. Travaille hors ligne avec des données fictives.
+Limite les modifications à la documentation. Vérifie les exemples dans server.py, main.py et .env.example. Utilise des valeurs fictives. Ne publie rien.
+'''

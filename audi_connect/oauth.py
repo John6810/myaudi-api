@@ -1,23 +1,28 @@
 """OAuth2/OIDC login flow for Audi Connect — 13-step authentication."""
 
 import asyncio
-import json
-import uuid
 import base64
+import hmac
+import json
+import logging
 import os
 import re
-import logging
-from datetime import datetime, timezone, timedelta
+import uuid
+from datetime import UTC, datetime
 from hashlib import sha256
-from urllib.parse import urlparse, parse_qs, urlencode
-from typing import Optional
+from urllib.parse import parse_qs, urlencode, urlparse
 
-import hmac
 from bs4 import BeautifulSoup
 
 from .api import AudiAPI
 from .endpoints import cariad_url
-from .exceptions import AuthenticationError, CountryNotSupportedError
+from .exceptions import (
+    AuthenticationError,
+    CountryNotSupportedError,
+    RefreshTokenRejected,
+    RequestTimeoutError,
+    TokenRefreshError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +38,7 @@ DEVICE_AUTH_ENDPOINT_FALLBACK = "https://identity.vwgroup.io/oidc/v1/device_auth
 PASSWORD_FLOW_REGIONS = frozenset({"US", "CA", "CN"})
 
 
-def uses_device_code(country: Optional[str]) -> bool:
+def uses_device_code(country: str | None) -> bool:
     """True if the region must authenticate via the device-code flow (Europe)."""
     return (country or "DE").upper() not in PASSWORD_FLOW_REGIONS
 
@@ -86,7 +91,7 @@ class AudiOAuth:
         HMAC value is produced for requests within the same window.
         """
         gmtime_100sec = int(
-            datetime.now(timezone.utc).timestamp() / 100
+            datetime.now(UTC).timestamp() / 100
         )
         # Secret key extracted from myAudi Android app v4.31.0 (obfuscated as byte array)
         xqmauth_secret = bytes(
@@ -189,12 +194,9 @@ class AudiOAuth:
         OAuth state needed by the client.
         """
         config = await self._fetch_login_config()
-        language = config["language"]
         client_id = config["client_id"]
         authorization_endpoint = config["authorization_endpoint"]
         token_endpoint = config["token_endpoint"]
-        authorization_server_base_url = config["authorization_server_base_url"]
-        mbb_oauth_base_url = config["mbb_oauth_base_url"]
 
         # Step 4: Generate PKCE challenge
         _LOGGER.debug("Step 4: Generating PKCE code challenge...")
@@ -242,7 +244,7 @@ class AudiOAuth:
         submit_data = self._get_hidden_html_input_form_data(idk_rsptxt, {"email": user})
         submit_url = self._get_post_url(idk_rsptxt, authorization_endpoint)
 
-        email_rsp, email_rsptxt = await self._api.request(
+        _, email_rsptxt = await self._api.request(
             "POST", submit_url, submit_data,
             headers=headers, cookies=idk_rsp.cookies,
             allow_redirects=True, rsp_wtxt=True,
@@ -261,7 +263,7 @@ class AudiOAuth:
             )
             submit_url = self._get_post_url(email_rsptxt, submit_url)
 
-        pw_rsp, pw_rsptxt = await self._api.request(
+        pw_rsp, _ = await self._api.request(
             "POST", submit_url, submit_data,
             headers=headers, cookies=idk_rsp.cookies,
             allow_redirects=False, rsp_wtxt=True,
@@ -314,7 +316,7 @@ class AudiOAuth:
         )
         bearer_token_json = json.loads(bearer_token_rsptxt)
         if "access_token" not in bearer_token_json:
-            _LOGGER.error("Token exchange failed, response: %s", bearer_token_rsptxt)
+            _LOGGER.error("Token exchange failed")
             raise AuthenticationError(
                 f"IDK token exchange did not return an access_token: {bearer_token_rsptxt[:500]}"
             )
@@ -331,7 +333,7 @@ class AudiOAuth:
         `on_verification`, if given, is called with a dict holding
         `verification_uri`, `verification_uri_complete`, `user_code` and
         `expires_in`, so the caller can render the approval prompt. When omitted,
-        the prompt is logged at WARNING level. Returns the same token dict shape
+        only a generic warning is logged. Returns the same token dict shape
         as login().
         """
         config = await self._fetch_login_config()
@@ -358,11 +360,13 @@ class AudiOAuth:
         )
         device_init = json.loads(device_rsptxt)
         if "device_code" not in device_init:
-            _LOGGER.error("Device authorization failed, response: %s", device_rsptxt)
+            _LOGGER.error("Device authorization failed")
             raise AuthenticationError(
                 f"Device authorization did not return a device_code: {device_rsptxt[:500]}"
             )
 
+        # A synchronous notification callback can consume the whole lifetime.
+        deadline = self._device_deadline(device_init)
         verification = {
             "verification_uri": device_init.get("verification_uri", ""),
             "verification_uri_complete": device_init.get("verification_uri_complete", ""),
@@ -374,7 +378,7 @@ class AudiOAuth:
         # Step D2: Poll the token endpoint until the user approves.
         _LOGGER.debug("Step D2: Polling for device authorization...")
         bearer_token_json = await self._poll_device_token(
-            token_endpoint, device_init["device_code"], client_id, device_init
+            token_endpoint, device_init["device_code"], client_id, device_init, deadline=deadline,
         )
 
         return await self._finalize_session(bearer_token_json, config)
@@ -385,17 +389,16 @@ class AudiOAuth:
         if on_verification is not None:
             on_verification(verification)
             return
-        target = (
-            verification.get("verification_uri_complete")
-            or verification.get("verification_uri")
-        )
-        _LOGGER.warning(
-            "Device approval required: open %s and sign in to approve (user code: %s).",
-            target, verification.get("user_code"),
-        )
+        _LOGGER.warning("Device approval required. Use the CLI in a secure terminal.")
+
+    @staticmethod
+    def _device_deadline(device_init: dict) -> float:
+        expires_in = min(int(device_init.get("expires_in", 600)), 600)
+        return asyncio.get_running_loop().time() + expires_in
 
     async def _poll_device_token(
-        self, token_endpoint: str, device_code: str, client_id: str, device_init: dict
+        self, token_endpoint: str, device_code: str, client_id: str, device_init: dict,
+        *, deadline: float | None = None,
     ) -> dict:
         """Poll the token endpoint for the device-code grant until approved.
 
@@ -404,8 +407,9 @@ class AudiOAuth:
         arrives or the request expires.
         """
         interval = max(int(device_init.get("interval", 5)), 1)
-        expires_in = min(int(device_init.get("expires_in", 600)), 600)
-        deadline = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+        loop = asyncio.get_running_loop()
+        if deadline is None:
+            deadline = self._device_deadline(device_init)
         headers = {
             "Accept": "application/json",
             "Accept-Charset": "utf-8",
@@ -421,18 +425,22 @@ class AudiOAuth:
             encoding="utf-8",
         ).replace("+", "%20")
 
-        while datetime.now(timezone.utc) < deadline:
-            await asyncio.sleep(interval)
+        while (remaining := deadline - loop.time()) > 0:
+            await asyncio.sleep(min(interval, remaining))
+            # The interval may have grown after slow_down, or the loop may
+            # have resumed late. Never send a poll at or beyond expiry.
+            if loop.time() >= deadline:
+                break
             _, poll_rsptxt = await self._api.request(
                 "POST", token_endpoint, poll_data,
-                headers=headers, allow_redirects=False, rsp_wtxt=True,
+                headers=headers, allow_redirects=False, rsp_wtxt=True, single_attempt=True,
             )
             poll = json.loads(poll_rsptxt)
             if "access_token" in poll:
                 _LOGGER.debug("Device authorization approved.")
                 return poll
             error = poll.get("error")
-            _LOGGER.debug("Device poll status: %s", error or poll)
+            _LOGGER.debug("Device authorization pending")
             if error == "authorization_pending":
                 continue
             if error == "slow_down":
@@ -548,6 +556,8 @@ class AudiOAuth:
             rsp_wtxt=True,
         )
         vw_token = json.loads(mbboauth_refresh_rsptxt)
+        if vw_token.get("refresh_token"):
+            mbb_oauth_token["refresh_token"] = vw_token["refresh_token"]
 
         return {
             "bearer_token": bearer_token_json,
@@ -561,6 +571,33 @@ class AudiOAuth:
             "mbb_oauth_base_url": mbb_oauth_base_url,
             "language": language,
         }
+
+    async def _refresh_request(self, stage: str, url: str, data: str, headers: dict) -> dict:
+        """Validate one exchange without exposing response bodies or credentials."""
+        try:
+            response, text = await self._api.request(
+                "POST", url, data, headers=headers, single_attempt=True, rsp_wtxt=True,
+            )
+        except (RequestTimeoutError, OSError):
+            raise TokenRefreshError(f"{stage} refresh transport failure") from None
+
+        status = response.status
+        if status not in (200, 400, 401):
+            raise TokenRefreshError(f"{stage} refresh failed (HTTP {status})")
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            raise TokenRefreshError(f"Invalid {stage} refresh response") from None
+        if not isinstance(payload, dict):
+            raise TokenRefreshError(f"Invalid {stage} refresh response")
+        # AZS exchanges an ID token, not a refresh token. Its rejection cannot
+        # establish that the user's persisted refresh grants were revoked.
+        if status in (400, 401) and stage in ("MBB", "IDK") and payload.get("error") == "invalid_grant":
+            raise RefreshTokenRejected(f"{stage} refresh grant rejected")
+        access = payload.get("access_token")
+        if status != 200 or "error" in payload or not isinstance(access, str) or not access.strip():
+            raise TokenRefreshError(f"{stage} refresh failed (HTTP {status})")
+        return payload
 
     async def refresh_tokens(
         self,
@@ -590,13 +627,13 @@ class AudiOAuth:
             "scope": "sc2:fal",
         }
         encoded = urlencode(mbboauth_refresh_data, encoding="utf-8").replace("+", "%20")
-        _, rsptxt = await self._api.request(
-            "POST", mbb_oauth_base_url + "/mobile/oauth2/v1/token",
-            encoded, headers=headers, allow_redirects=False, rsp_wtxt=True,
+        vw_token = await self._refresh_request(
+            "MBB", mbb_oauth_base_url + "/mobile/oauth2/v1/token", encoded, headers,
         )
-        vw_token = json.loads(rsptxt)
 
-        if "refresh_token" in vw_token:
+        # OAuthState is frozen, but its token dictionaries are not.
+        mbb_oauth_token = mbb_oauth_token.copy()
+        if vw_token.get("refresh_token"):
             mbb_oauth_token["refresh_token"] = vw_token["refresh_token"]
 
         # Refresh IDK bearer token
@@ -614,11 +651,9 @@ class AudiOAuth:
             "response_type": "token id_token",
         }
         encoded = urlencode(tokenreq_data, encoding="utf-8").replace("+", "%20")
-        _, rsptxt = await self._api.request(
-            "POST", token_endpoint, encoded,
-            headers=headers, allow_redirects=False, rsp_wtxt=True,
-        )
-        new_bearer_token = json.loads(rsptxt)
+        new_bearer_token = await self._refresh_request("IDK", token_endpoint, encoded, headers)
+        if not new_bearer_token.get("refresh_token") and bearer_token.get("refresh_token"):
+            new_bearer_token["refresh_token"] = bearer_token["refresh_token"]
 
         # Refresh AZS token
         headers = {
@@ -635,12 +670,9 @@ class AudiOAuth:
             "stage": "live",
             "config": "myaudi",
         }
-        _, rsptxt = await self._api.request(
-            "POST", authorization_server_base_url + "/token",
-            json.dumps(asz_req_data), headers=headers,
-            allow_redirects=False, rsp_wtxt=True,
+        audi_token = await self._refresh_request(
+            "AZS", authorization_server_base_url + "/token", json.dumps(asz_req_data), headers,
         )
-        audi_token = json.loads(rsptxt)
 
         return {
             "bearer_token": new_bearer_token,

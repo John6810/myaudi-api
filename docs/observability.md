@@ -29,7 +29,7 @@ Defined in `server.py` (lines 164–186):
 
 | Endpoint | Semantics |
 |---|---|
-| `GET /health` | Liveness. Returns 200 with `{"status": "ok"\|"degraded", "authenticated": bool, "vehicles": [...], "cache_ttl": int, "cache_age": int\|null, "timestamp": iso8601}`. **Always 200** while the process is alive — Audi being unreachable is `degraded`, not unhealthy. Kubelet must use this for `livenessProbe`. |
+| `GET /health` | Liveness. Returns 200 with `{"status": "ok"\|"degraded", "authenticated": bool, "vehicles": [], "cache_ttl": int, "cache_age": int\|null, "timestamp": iso8601}`. The legacy array is always empty; inventory requires authenticated `/vehicles`. **200** within the 60/min limit while the process is alive — Audi being unreachable is `degraded`, not unhealthy. Kubelet must use this for `livenessProbe`. |
 | `GET /ready` | Readiness. **503** with `{"detail": "Not authenticated to Audi Connect"}` until the first successful `ensure_auth()` populates the auth context. Kubelet uses this for `readinessProbe` so traffic is held off the pod until OAuth has completed. |
 
 ## Request-ID middleware
@@ -55,7 +55,7 @@ The filter is also installed in `main.py` for symmetry with the CLI, where the r
 | `_QMAUTH_PATTERN` | `v1:<hex>:<hex>{8,}` (the X-QMAuth header value) | `v1:<hex>:***` |
 | `_EMAIL_PATTERN` | `<chars1-3><rest>@<domain>` | `<chars1-3>***@<domain>` (keeps the first 1–3 characters and the domain — enough to recognise an account, not enough to disclose the full address) |
 
-VINs are **not** redacted by this filter. They are not secrets, but treat the last 4 chars convention used in `vehicle.update()` log lines (`%s (%s)`, `self.title or self.vin, self.vin[-4:]`) as the project default.
+Vehicle identifiers, names, locations, raw errors and webhook URLs are omitted from routine diagnostics. Uvicorn access logs omit client addresses and request targets. CLI status and position still show explicitly requested data. The server logs only a generic EU approval warning. Use the [private CLI prompt](oauth-flow.md#device-authorization-europe) outside log collection. The CLI withholds the approval link and code when stdout is redirected. A recorded interactive terminal can still capture both. Webhooks still contain vehicle data: configure the final trusted URL directly; 3xx redirects are never followed, signed or unsigned.
 
 `aiohttp.client`, `aiohttp.internal`, `aiohttp.web`, `aiohttp.access` loggers are pinned to WARNING regardless of the root level (PR #24) — defence in depth so a future debug-mode change upstream cannot accidentally leak request bodies.
 

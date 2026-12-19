@@ -1,0 +1,54 @@
+name: P1.9 isolated image archive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    # Only run manually in a private repository. No production environment.
+    if: github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build locally on the runner and verify the image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(python3 -c 'from scripts.prepare_homelab import image_name; print(image_name())')
+          [[ "$image" =~ ^localhost/myaudi-p19:[0-9a-f]{16}$ ]]
+          docker build --platform linux/amd64 --load --tag "$image" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image")" = 'linux/amd64 1000'
+          # Two fresh containers with no network or health check, using a disposable volume.
+          python3 scripts/validate_image.py "$image"
+
+          out="$RUNNER_TEMP/p19-export"
+          umask 077
+          mkdir "$out"
+          docker image save --output "$out/myaudi-p19.tar" "$image"
+          cd "$out"
+          sha256sum myaudi-p19.tar > myaudi-p19.tar.sha256
+          sha256sum --check myaudi-p19.tar.sha256
+          {
+            echo "Source commit: $GITHUB_SHA"
+            echo "Image: $image"
+            docker image inspect --format 'Image ID: {{.Id}}' "$image"
+            cat myaudi-p19.tar.sha256
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the tested archive for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: myaudi-p19-linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/p19-export/myaudi-p19.tar
+            ${{ runner.temp }}/p19-export/myaudi-p19.tar.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

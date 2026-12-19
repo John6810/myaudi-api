@@ -1,20 +1,33 @@
 """Low-level HTTP client for Audi Connect API calls."""
 
+import asyncio
 import json
 import logging
-import asyncio
-from typing import Any, Optional, Union
-from asyncio import TimeoutError, CancelledError
-from aiohttp import ClientSession, ClientResponse, ClientResponseError
+from typing import Any
+
+from aiohttp import ClientError, ClientResponse, ClientResponseError, ClientSession
 from aiohttp.hdrs import METH_GET
+from tenacity import (
+    RetryCallState,
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
-
-from .exceptions import RequestTimeoutError
+from .exceptions import CommandResponseError, RequestTimeoutError
 
 TIMEOUT = 30
 MAX_RETRIES = 3
 _LOGGER = logging.getLogger(__name__)
+_transport_error = retry_if_exception_type((RequestTimeoutError, ConnectionError, OSError))
+
+
+def _retry_transport_failure(state: RetryCallState) -> bool:
+    # Only the vehicle layer knows which physical commands are safe to repeat.
+    if state.kwargs.get("single_attempt"):
+        return False
+    return _transport_error(state)
 
 
 class AudiAPI:
@@ -24,22 +37,22 @@ class AudiAPI:
         "'myaudi_android'.ext.buildTime) Android/13"
     )
 
-    def __init__(self, session: ClientSession, proxy: Optional[str] = None):
-        self._token: Optional[dict] = None
-        self._xclient_id: Optional[str] = None
+    def __init__(self, session: ClientSession, proxy: str | None = None):
+        self._token: dict | None = None
+        self._xclient_id: str | None = None
         self._session = session
-        self._proxy: Optional[dict] = {"http": proxy, "https": proxy} if proxy else None
+        self._proxy: dict | None = {"http": proxy, "https": proxy} if proxy else None
 
-    def use_token(self, token: Optional[dict]) -> None:
+    def use_token(self, token: dict | None) -> None:
         self._token = token
 
-    def set_xclient_id(self, xclient_id: Optional[str]) -> None:
+    def set_xclient_id(self, xclient_id: str | None) -> None:
         self._xclient_id = xclient_id
 
     @retry(
         stop=stop_after_attempt(MAX_RETRIES),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type((RequestTimeoutError, ConnectionError, OSError)),
+        retry=_retry_transport_failure,
         reraise=True,
     )
     async def request(
@@ -47,12 +60,19 @@ class AudiAPI:
         method: str,
         url: str,
         data: Any,
-        headers: Optional[dict] = None,
+        headers: dict | None = None,
         raw_reply: bool = False,
         raw_contents: bool = False,
         rsp_wtxt: bool = False,
+        *,
+        single_attempt: bool = False,
+        command_ack: bool = False,
         **kwargs: Any,
-    ) -> Union[dict, bytes, ClientResponse, tuple[ClientResponse, str]]:
+    ) -> dict | bytes | ClientResponse | tuple[ClientResponse, str]:
+        if single_attempt:
+            # A 307/308 redirect would otherwise replay the POST outside Tenacity.
+            kwargs["allow_redirects"] = False
+        reading_ack = False
         try:
             async with asyncio.timeout(TIMEOUT):
                 async with self._session.request(
@@ -68,6 +88,20 @@ class AudiAPI:
                     elif raw_contents:
                         return await response.read()
 
+                    elif command_ack and response.status in (200, 202, 204, 207):
+                        # Only final vehicle commands can omit a JSON response.
+                        # The preceding security-token exchange must stay strict.
+                        reading_ack = True
+                        if response.status == 204:
+                            return {}
+                        try:
+                            body = await response.text()
+                            if not body.strip() and response.status in (200, 202):
+                                return {}
+                            return json.loads(body)
+                        except (ClientError, OSError, ValueError) as exc:
+                            raise CommandResponseError() from exc
+
                     elif response.status in (200, 202, 207):
                         raw_body = await response.text()
                         return json.loads(raw_body)
@@ -80,9 +114,9 @@ class AudiAPI:
                             message=response.reason,
                         )
 
-        except CancelledError:
-            raise RequestTimeoutError(f"Request cancelled/timed out: {url}")
         except TimeoutError:
+            if reading_ack:
+                raise CommandResponseError() from None
             raise RequestTimeoutError(f"Request timed out after {TIMEOUT}s: {url}")
 
     async def get(self, url: str, raw_reply: bool = False, raw_contents: bool = False, **kwargs: Any) -> Any:

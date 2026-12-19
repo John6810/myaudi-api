@@ -5,8 +5,8 @@ How tokens are obtained, cached, refreshed, and re-used across the three caching
 ## Three layers of caching/refresh
 
 1. **In-memory tokens** — held by an `AudiAuth` instance as a single `OAuthState` (frozen dataclass with 10 fields: bearer_token, audi_token, vw_token, mbb_oauth_token, xclient_id, client_id, token_endpoint, authorization_server_base_url, mbb_oauth_base_url, language). Lives for the duration of the process.
-2. **Filesystem token cache** — `~/.audi_connect_tokens.json` written by `TokenStore.save(state)`. Loaded on next start by `TokenStore.load()`. Default TTL: **3600 seconds (1 hour)**, validated by `TokenStore.load(max_age_seconds=3600)` against the embedded `saved_at` field. File mode `0o600` on Unix (no chmod on Windows). See [audi_connect/token_store.py](../audi_connect/token_store.py).
-3. **Server-side refresh interval** — `server.py` declares `TOKEN_REFRESH_INTERVAL = 45 * 60` (45 minutes). Beyond this, `AudiClient._needs_refresh()` returns True and `ensure_auth()` is allowed to renew tokens. The 45-min budget sits comfortably under the 1-hour token lifetime so refreshes happen before tokens expire.
+2. **Filesystem token cache** — [TokenStore](../audi_connect/token_store.py) retains refresh credentials for up to 30 days, independently of access token lifetimes. Unix file mode: `0600`.
+3. **Server-side refresh interval** — The 45-minute interval includes time spent in the disk cache. On restore, the server checks the saved timestamp and requests a refresh immediately if the deadline has passed. A token restored at age 20 minutes has 25 minutes left before the next refresh is due. The server measures elapsed time with a monotonic clock. Protected requests and watcher cycles trigger renewal on demand.
 
 ## Token state machine
 
@@ -19,53 +19,43 @@ stateDiagram-v2
     Authenticated --> NeedsRefresh: 45 min elapsed
     NeedsRefresh --> Refreshing: ensure_auth() called
     Refreshing --> Authenticated: refresh_tokens() success
-    Refreshing --> Authenticating: refresh_tokens() failure (fallback)
+    Refreshing --> Authenticating: missing grant or explicit refresh rejection
+    Refreshing --> NeedsRefresh: temporary failure (keep cache)
     Authenticated --> [*]: shutdown
 ```
 
-## ensure_auth() flow with refresh_tokens wiring
+## Restore and refresh decisions
 
-Wired in PR #31 (commit `d0bc10d`). Before that PR, every refresh window triggered a full 13-step login (~10 upstream round-trips). Now the incremental path costs 3 calls and only falls back to full login on failure or when no auth context exists yet.
-
-```mermaid
-flowchart TD
-    start([ensure_auth called]) --> check{_needs_refresh?}
-    check -->|No| ok([return True])
-    check -->|Yes| lock[acquire _auth_lock]
-    lock --> recheck{Still needs refresh?}
-    recheck -->|No| ok
-    recheck -->|Yes| has_auth{_auth context exists<br/>and authenticated?}
-    has_auth -->|No| login[login - 13 steps, ~10 calls]
-    has_auth -->|Yes| refresh[refresh_tokens - ~3 calls]
-    refresh --> ok_r{Success?}
-    ok_r -->|Yes| metric_rs[metric: refresh_success]
-    metric_rs --> bump[update _auth_time]
-    bump --> ok
-    ok_r -->|No exception| metric_rf[metric: refresh_failure]
-    metric_rf --> login
-    login --> login_ok{Success?}
-    login_ok -->|Yes| metric_s[metric: success]
-    login_ok -->|No| metric_f[metric: failure]
-    metric_s --> ok
-    metric_f --> fail([return False])
-```
-
-Note: when `refresh_tokens()` returns `False` (no refresh was needed because the existing tokens are still valid), `ensure_auth()` simply bumps `_auth_time` and returns True — no call to `login()`, no metric increment. Only an exception path counts as `refresh_failure`.
-
-## Cache layer interaction
-
-- **At process start**: `AudiAuth.login()` calls `_try_restore_tokens()` first. If a valid filesystem cache exists (age < 1h), it is loaded into the in-memory `OAuthState` and validated by fetching the vehicle list (one GraphQL call). If validation succeeds, the full 13-step flow is skipped. If validation fails (token expired or revoked server-side), the cache is cleared and the full flow runs.
-- **On successful full login**: `AudiAuth._save_tokens()` writes the new state to disk via `TokenStore.save(state)`. The on-disk format is identical to the pre-`OAuthState` shape (10 token fields + `saved_at`) — existing cache files migrate silently.
-- **On successful `refresh_tokens()`**: same — `_save_tokens()` is called, the freshly-rotated tokens land on disk and survive process restarts up to the TTL.
-- **`refresh_tokens()` does NOT re-fetch the vehicle list**. Only full `login()` does. This is intentional: refresh stays cheap.
+- A restored session refreshes stale credentials, then validates the vehicle list.
+  At the REST deadline, a missing refresh grant requires a fresh login.
+  The existing cache stays on disk until replacement succeeds.
+  A 401 or GraphQL `UNAUTHENTICATED` on a previously fresh session triggers
+  one forced refresh and one validation retry. A timeout, 429 or 5xx does not.
+- Only a structured `invalid_grant` on an MBB or IDK refresh request (400/401)
+  discards the session and requests a new login. AZS uses a different grant.
+  European accounts may need operator approval; US/CA/CN use the password flow.
+- A successful periodic refresh costs three requests and does not reload the
+  vehicle list. The service advances its timestamp only after success.
+- After a temporary refresh failure or a failed login, the server waits
+  15 minutes before allowing another attempt. Protected requests return 503
+  immediately during that window. The watcher skips the cycle. Both share
+  one monotonic deadline in memory. The first request or watcher cycle after
+  the deadline retries. Restarting the process clears this cooldown.
+- `/ready` returns 503 during the cooldown. If the session is still authenticated,
+  it returns 200 at the deadline so that a request can trigger recovery even
+  with the watcher disabled. Probes never initiate authentication. A failed
+  login leaves the service unready until authentication succeeds.
+- The on-disk snapshot is replaced only once all three refresh responses are
+  usable. Refresh POSTs are not replayed after a lost response. If the issuer
+  already rotated a grant before a later step failed, the preserved snapshot
+  may still require reapproval on a subsequent explicit rejection.
 
 ## Operational notes
 
-- Watch `audi_auth_refresh_total{result}` in Grafana. Healthy distribution over 24h with a single replica + active background watcher:
-  - ~32 `refresh_success` (one every 45 min)
-  - 0–1 `refresh_failure`
-  - 1–2 `success` (fallback full login)
-  - ~0 `failure` (only on Audi outage or rate-limit lockout)
-- **Many `refresh_failure` falling through to login** → typically the password was changed in the myAudi app, or a session was revoked. Re-running `python main.py setup` and a one-shot login resolves it.
-- **Many `failure` (login)** → captcha rolled out, IP block, or X-QMAuth secret was rotated upstream. The latter is the worst case and requires re-extracting the secret from a fresh APK.
-- The 1-hour filesystem TTL is conservative. On a stable installation, the cache file is overwritten roughly every 45 min (after each refresh) so it rarely expires by age alone.
+- Before first European server sign-in, [initialize the session privately with the CLI](oauth-flow.md#device-authorization-europe). No approval code or URL is provided in logs. Restrict access to server logs and the writable home directory. A replacement container without persistent storage may require new approval.
+- The token store replaces the previous snapshot atomically after writing a private temporary file in the same directory. This does not coordinate concurrent writers; keep a single replica.
+- Monitor `audi_auth_refresh_total{result}` for refresh and login failures. The count depends on activity. Repeated transient failures do not justify clearing the cache.
+
+## Long-running CLI surveillance
+
+Before each poll the CLI checks the restored session age plus monotonic elapsed time. It refreshes after 45 minutes or earlier if a telemetry token is within five minutes of expiry. A transient failure skips the poll and preserves the last reliable state until the next regular interval. A rejected or missing refresh grant triggers fresh login and fleet reconstruction. If login itself fails with an authentication error (including declined or expired device approval), the CLI stops rather than repeatedly requesting approval. A failed status read never replaces the comparison baseline.

@@ -1,8 +1,18 @@
-# OAuth flow (13 steps)
+# Regional OAuth sign-in
 
-## Why a 13-step flow
+The client uses market configuration and OpenID discovery (steps 1–3) for both sign-in methods. [Region selection](../audi_connect/oauth.py) uses the password flow for US, CA and CN. All other markets, including Europe, use device authorization (RFC 8628). Both paths converge at step 10. The CLI and server still require username and password configuration for startup.
 
-The myAudi mobile app authenticates against the VW Group identity stack using OAuth2/OIDC with PKCE, plus an HMAC-signed `X-QMAuth` header, plus several token exchanges across three backends (IDK / AZS / MBB). We emulate the Android client (`X-App-Version: 4.31.0`, User-Agent `Android/4.31.0 ...`) to be accepted. Each step below is annotated in `audi_connect/oauth.py` with a `# Step N:` comment for grep-ability.
+## Device authorization (Europe)
+
+1. **D1:** request a device code and a user-facing approval link. Follow the CLI prompt in a private, unrecorded terminal. The server and library log only a generic warning; they cannot be used to retrieve the link or code. Sign in through your browser and approve the request before the indicated deadline. Do not share the link, user code or logs.
+2. **D2:** poll the token endpoint at the issuer’s interval. A `slow_down` response increases the interval. The deadline includes time spent presenting the prompt. Denial or expiration ends the attempt without a password fallback.
+3. After approval, complete the shared AZS and MBB exchanges (steps 10–13). Protect and persist the process home so the next run can reuse the refresh credentials. The [disk cache](auth-lifecycle.md) is valid for up to 30 days from its last save, not for the lifetime of a single access token. A missing, expired or explicitly revoked grant can require approval again.
+
+For a headless server, complete the first sign-in with the CLI from a trusted checkout outside CI. With the server stopped, securely provision the resulting session in its private writable home (`/data/.audi_connect_tokens.json` in Docker, owner UID 1000, home mode `0700`, file mode `0600`). Do not bake credentials into the image or capture terminal output. Repeat this private initialization if approval is required again; never run two writers against the same session cache.
+
+## Password flow (US, CA and CN)
+
+The sequence below describes the password path only. Device authorization replaces steps 4–9 and does not send the password-flow `X-QMAuth` header.
 
 ## Sequence diagram
 
@@ -153,7 +163,7 @@ The 100-second window means a single computed value is valid for roughly 100 sec
 
 | Token | Source | Used for | Lifetime | Refreshable |
 |---|---|---|---|---|
-| `bearer_token` (IDK) | step 9 | CARIAD selectivestatus, parkingposition, climatisation, auxiliaryheating | ~1h | yes — refresh via step 9 with `grant_type=refresh_token` |
+| `bearer_token` (IDK) | D2 or step 9 | CARIAD selectivestatus, parkingposition, climatisation, auxiliaryheating | ~1h | yes — refresh via step 9 with `grant_type=refresh_token` |
 | `audi_token` (AZS) | step 10 | Audi GraphQL endpoint (vehicle list) | ~1h | yes — re-derived from a fresh IDK `id_token` via step 10 |
 | `vw_token` (MBB) | step 13 | Legacy VW Group endpoints (trips, lock/unlock, legacy climate, home-region discovery) | ~1h | yes — `grant_type=refresh_token` against the MBB token endpoint |
 
@@ -162,7 +172,7 @@ The 100-second window means a single computed value is valid for roughly 100 sec
 ## Failure modes
 
 - **HTML form structure changes upstream** → `BeautifulSoup` parsing breaks, login dies at step 6 or 7. Symptom: `KeyError` on a hidden input name or empty `regex_res` for the `hmac` field.
-- **X-QMAuth secret rotation** → step 9 returns 401/403. All authentication fails until the APK is re-extracted and a new secret literal is shipped.
+- **X-QMAuth secret rotation** → step 9 returns 401/403. This affects password sign-in, not device authorization.
 - **Captcha or MFA challenge inserted** → the password POST returns extra hidden fields or a different form. Flow stalls without a clear error.
 - **Audi rate limit hit** → 429 with a Retry-After header, or in worse cases the account is locked for hours and the official myAudi app also fails to log in. The `~6 req/h` budget defaults exist precisely to avoid this.
-- **Refresh token revoked** (password change or session terminated in myAudi app) → `refresh_tokens()` fails, `ensure_auth()` falls back to a full login. Track via `audi_auth_refresh_total{result="refresh_failure"}` in Prometheus.
+- **Refresh token explicitly rejected** → a structured `invalid_grant` on MBB or IDK renewal prompts fresh sign-in. Transient errors retain the saved session. Track via `audi_auth_refresh_total{result="refresh_failure"}` in Prometheus.

@@ -1,5 +1,6 @@
 """Tests for the observability surface: /metrics, /ready, and request-id middleware."""
 
+import logging
 import re
 from unittest.mock import AsyncMock
 
@@ -7,6 +8,24 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server as api_module
+
+
+def test_uvicorn_error_removes_private_trace_and_request_id():
+    logger = logging.getLogger("uvicorn.error")
+    token = api_module.request_id_ctx.set("https://example.invalid/private-marker")
+    try:
+        try:
+            raise RuntimeError("private-marker")
+        except RuntimeError as exc:
+            record = logger.makeRecord(logger.name, 40, "", 0, "Failed", (),
+                                       (type(exc), exc, exc.__traceback__))
+        api_module.RequestIdFilter().filter(record)
+        logger.filter(record)
+        output = logging.Formatter("%(request_id)s %(message)s").format(record)
+        assert "private-marker" not in output
+        assert "RuntimeError" in output
+    finally:
+        api_module.request_id_ctx.reset(token)
 
 
 @pytest.fixture
@@ -46,6 +65,19 @@ def test_ready_returns_200_when_authenticated(tc, monkeypatch):
     response = tc.get("/ready")
     assert response.status_code == 200
     assert response.json() == {"status": "ready"}
+
+
+def test_ready_during_cooldown_is_passive_and_recovers_at_deadline(tc, monkeypatch):
+    client = api_module.client
+    monkeypatch.setattr(client, "authenticated", True)
+    monkeypatch.setattr(client, "_auth_retry_after", 1000)
+    now = 999
+    monkeypatch.setattr(api_module, "monotonic", lambda: now)
+    assert tc.get("/ready").status_code == 503
+    assert tc.get("/health").status_code == 200
+    now = 1000
+    assert tc.get("/ready").status_code == 200
+    client.ensure_auth.assert_not_awaited()
 
 
 def test_ready_does_not_require_api_key(tc, monkeypatch):

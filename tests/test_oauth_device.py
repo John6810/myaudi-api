@@ -1,17 +1,17 @@
 """Tests for the OAuth device-code (RFC 8628) login flow — EU regions."""
 
+import asyncio
 import json
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from audi_connect.exceptions import AuthenticationError
 from audi_connect.oauth import (
+    DEVICE_CODE_GRANT_TYPE,
     AudiOAuth,
     uses_device_code,
-    DEVICE_CODE_GRANT_TYPE,
-    DEVICE_CODE_SCOPE,
-    DEVICE_AUTH_ENDPOINT_FALLBACK,
 )
-from audi_connect.exceptions import AuthenticationError
 
 
 class TestUsesDeviceCode:
@@ -54,11 +54,68 @@ class TestNotifyVerification:
         with caplog.at_level("WARNING"):
             AudiOAuth._notify_verification(info, None)
         assert "Device approval required" in caplog.text
-        # Prefers the complete URL when present
-        assert "code=ABCD-1234" in caplog.text
+        assert "ABCD-1234" not in caplog.text
+        assert "https://x/verify" not in caplog.text
+        assert not caplog.records[-1].args
+
+    @pytest.mark.asyncio
+    async def test_server_approval_private_before_filtering(self, monkeypatch):
+        import server
+
+        async def login(*args, on_verification, refresh_after):
+            assert refresh_after == server.TOKEN_REFRESH_INTERVAL
+            on_verification({
+                "verification_uri": "https://private.invalid/approve",
+                "verification_uri_complete": "https://private.invalid/approve?user_code=private-marker",
+                "user_code": "private-marker",
+                "expires_in": 300,
+            })
+            return []
+
+        client = server.AudiClient()
+        client._session = MagicMock()
+        auth = MagicMock()
+        auth.login = login
+        auth.token_age_seconds = 0
+        monkeypatch.setattr(server, "AudiAuth", MagicMock(return_value=auth))
+        with patch.object(server.log, "warning") as warn:
+            assert await client.login()
+        warn.assert_called_once()
+        message, = warn.call_args.args
+        assert "approval" in message and "CLI" in message
+        assert "private" not in message and "https://" not in message
 
 
 class TestPollDeviceToken:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("expires_in, oversleep, errors, expected_waits", [
+        (1, 0, [], [1]),
+        (2, 0, [], [2]),
+        (3, 2, [], [2]),
+        (8, 0, ["slow_down"], [2, 6]),
+        (21, 0, ["slow_down", "slow_down"], [2, 7, 12]),
+        (5, 0, ["authorization_pending", "authorization_pending"], [2, 2, 1]),
+    ])
+    async def test_no_poll_after_expiry(self, monkeypatch, expires_in, oversleep, errors, expected_waits):
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        waits = []
+
+        async def advance(seconds):
+            nonlocal now
+            waits.append(seconds)
+            now += seconds + oversleep
+
+        monkeypatch.setattr(loop, "time", lambda: now)
+        monkeypatch.setattr(asyncio, "sleep", advance)
+        oauth, api = _oauth_with_requests([_txt({"error": error}) for error in errors])
+        with pytest.raises(AuthenticationError, match="timed out"):
+            await oauth._poll_device_token(
+                "https://token", "devcode", "client", {"interval": 2, "expires_in": expires_in}
+            )
+        assert api.request.await_count == len(errors)
+        assert waits == expected_waits
+
     @pytest.mark.asyncio
     async def test_pending_then_success(self):
         oauth, api = _oauth_with_requests([
@@ -72,6 +129,8 @@ class TestPollDeviceToken:
             )
         assert token["access_token"] == "idk_abc"
         assert api.request.await_count == 3
+        # A retry inside the transport would bypass our deadline check.
+        assert all(call.kwargs.get("single_attempt") is True for call in api.request.await_args_list)
         # Poll body carries the RFC 8628 grant type + device code
         sent_body = api.request.await_args.args[2]
         assert DEVICE_CODE_GRANT_TYPE.replace(":", "%3A") in sent_body or "device_code" in sent_body
@@ -115,6 +174,29 @@ class TestPollDeviceToken:
 
 
 class TestLoginDeviceCode:
+    @pytest.mark.asyncio
+    async def test_device_code_can_expire_during_verification_callback(self, monkeypatch):
+        oauth, api = _oauth_with_requests([_txt({"device_code": "mock", "expires_in": 10})])
+        oauth._fetch_login_config = AsyncMock(return_value={
+            "client_id": "mock",
+            "device_authorization_endpoint": "https://idp.invalid/device",
+            "token_endpoint": "https://idp.invalid/token",
+        })
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: now)
+        sleep = AsyncMock()
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+
+        def delayed_callback(info):
+            nonlocal now
+            now += info["expires_in"]
+
+        with pytest.raises(AuthenticationError, match="timed out"):
+            await oauth.login_device_code(on_verification=delayed_callback)
+        sleep.assert_not_awaited()
+        api.request.assert_awaited_once()  # device authorization only, no token poll
+
     @pytest.mark.asyncio
     async def test_device_authorization_missing_device_code_raises(self):
         # _fetch_login_config makes 3 JSON calls, then the device-auth POST

@@ -3,14 +3,19 @@
 import json
 import logging
 from hashlib import sha512
-from typing import Optional
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import SpinRequiredError
+from .exceptions import SpinRequiredError, TemperaturePrecisionError
 from .utils import to_byte_array
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def validate_climate_precision(temp_c: float, api_level: int) -> None:
+    """MBB's integer decikelvin format represents tenths of a degree only."""
+    if api_level != 1 and round(temp_c, 1) != temp_c:
+        raise TemperaturePrecisionError()
 
 
 class AudiVehicleActions:
@@ -24,7 +29,7 @@ class AudiVehicleActions:
         vw_token: dict,
         xclient_id: str,
         country: str,
-        spin: Optional[str],
+        spin: str | None,
         api_level: int,
     ):
         self._api = api
@@ -57,12 +62,15 @@ class AudiVehicleActions:
                     vin, "access/" + ("lock" if lock else "unlock")
                 ),
                 headers=headers, data=json.dumps({"spin": self._spin}),
+                single_attempt=True, command_ack=True,
             )
             return
 
         # Legacy MBB (api_level 0): rolesrights challenge + hashed S-PIN + XML.
+        # Bind the challenge and both POSTs to one region, even on fallback.
+        home = await self._endpoints.home_region_setter(vin.upper())
         security_token = await self._get_security_token(
-            vin, "rlu_v1/operations/" + ("LOCK" if lock else "UNLOCK")
+            home, vin, "rlu_v1/operations/" + ("LOCK" if lock else "UNLOCK")
         )
         headers = self._get_vehicle_action_header(
             "application/vnd.vwg.mbb.RemoteLockUnlock_v1_0_0+xml", security_token
@@ -70,11 +78,12 @@ class AudiVehicleActions:
         await self._api.request(
             "POST",
             "{home}/api/bs/rlu/v1/vehicles/{vin}/{action}".format(
-                home=await self._endpoints.home_region_setter(vin.upper()),
+                home=home,
                 vin=vin.upper(),
                 action="lock" if lock else "unlock",
             ),
             headers=headers, data=None,
+            single_attempt=True, command_ack=True,
         )
 
     async def start_climate_control(self, vin: str, temp_c: float = 21.0) -> None:
@@ -82,7 +91,7 @@ class AudiVehicleActions:
         if self._api_level == 1:
             data = json.dumps({
                 "climatisationMode": "comfort",
-                "targetTemperature": int(temp_c),
+                "targetTemperature": int(temp_c) if temp_c == int(temp_c) else temp_c,
                 "targetTemperatureUnit": "celsius",
                 "climatisationWithoutExternalPower": True,
                 "climatizationAtUnlock": False,
@@ -97,11 +106,13 @@ class AudiVehicleActions:
                 "POST",
                 self._endpoints.cariad_url_for_vin(vin, "climatisation/start"),
                 headers=headers, data=data,
+                single_attempt=True, command_ack=True,
             )
         else:
             # Legacy MBB API expects temperature in deciKelvin:
             # Celsius → Kelvin: +273.15, then ×10 for deciKelvin (e.g. 21°C → 2941)
-            target_temp = int(temp_c * 10 + 2731)
+            validate_climate_precision(temp_c, self._api_level)
+            target_temp = round(temp_c * 10) + 2731
             data = json.dumps({
                 "action": {
                     "type": "startClimatisation",
@@ -119,11 +130,10 @@ class AudiVehicleActions:
             headers = self._get_vehicle_action_header("application/json", None)
             await self._api.request(
                 "POST",
-                "{home}/fs-car/bs/climatisation/v1/{type}/{country}/vehicles/{vin}/climater/actions".format(
-                    home=await self._endpoints.home_region(vin.upper()),
-                    type=self._type, country=self._country, vin=vin.upper(),
-                ),
+                f"{await self._endpoints.home_region(vin.upper())}"
+                f"/fs-car/bs/climatisation/v1/{self._type}/{self._country}/vehicles/{vin.upper()}/climater/actions",
                 headers=headers, data=data,
+                single_attempt=True, command_ack=True,
             )
 
     async def stop_climate_control(self, vin: str) -> None:
@@ -134,17 +144,17 @@ class AudiVehicleActions:
                 "POST",
                 self._endpoints.cariad_url_for_vin(vin, "climatisation/stop"),
                 headers=headers, data=None,
+                single_attempt=True, command_ack=True,
             )
         else:
             data = '{"action":{"type": "stopClimatisation"}}'
             headers = self._get_vehicle_action_header("application/json", None)
             await self._api.request(
                 "POST",
-                "{home}/fs-car/bs/climatisation/v1/{type}/{country}/vehicles/{vin}/climater/actions".format(
-                    home=await self._endpoints.home_region(vin.upper()),
-                    type=self._type, country=self._country, vin=vin.upper(),
-                ),
+                f"{await self._endpoints.home_region(vin.upper())}"
+                f"/fs-car/bs/climatisation/v1/{self._type}/{self._country}/vehicles/{vin.upper()}/climater/actions",
                 headers=headers, data=data,
+                single_attempt=True, command_ack=True,
             )
 
     async def start_preheater(self, vin: str, duration: int = 30) -> None:
@@ -160,6 +170,7 @@ class AudiVehicleActions:
             "POST",
             self._endpoints.cariad_url_for_vin(vin, "auxiliaryheating/start"),
             headers=headers, data=data,
+            single_attempt=True, command_ack=True,
         )
 
     async def stop_preheater(self, vin: str) -> None:
@@ -174,11 +185,12 @@ class AudiVehicleActions:
             "POST",
             self._endpoints.cariad_url_for_vin(vin, "auxiliaryheating/stop"),
             headers=headers, data=None,
+            single_attempt=True, command_ack=True,
         )
 
     # --- Security helpers ---
 
-    async def _get_security_token(self, vin: str, action: str) -> str:
+    async def _get_security_token(self, home: str, vin: str, action: str) -> str:
         headers = {
             "User-Agent": "okhttp/3.7.0",
             "X-App-Version": "3.14.0",
@@ -188,10 +200,7 @@ class AudiVehicleActions:
         }
         body = await self._api.request(
             "GET",
-            "{home}/api/rolesrights/authorization/v2/vehicles/{vin}/services/{action}/security-pin-auth-requested".format(
-                home=await self._endpoints.home_region_setter(vin.upper()),
-                vin=vin.upper(), action=action,
-            ),
+            f"{home}/api/rolesrights/authorization/v2/vehicles/{vin.upper()}/services/{action}/security-pin-auth-requested",
             headers=headers, data=None,
         )
         sec_token = body["securityPinAuthInfo"]["securityToken"]
@@ -210,10 +219,9 @@ class AudiVehicleActions:
         headers["Content-Type"] = "application/json"
         body = await self._api.request(
             "POST",
-            "{home}/api/rolesrights/authorization/v2/security-pin-auth-completed".format(
-                home=await self._endpoints.home_region_setter(vin.upper())
-            ),
+            f"{home}/api/rolesrights/authorization/v2/security-pin-auth-completed",
             headers=headers, data=json.dumps(data),
+            single_attempt=True,
         )
         return body["securityToken"]
 
@@ -225,7 +233,7 @@ class AudiVehicleActions:
         b = bytes(pin + byte_challenge)
         return sha512(b).hexdigest().upper()
 
-    def _get_vehicle_action_header(self, content_type: str, security_token: Optional[str]) -> dict:
+    def _get_vehicle_action_header(self, content_type: str, security_token: str | None) -> dict:
         headers = {
             "User-Agent": AudiAPI.HDR_USER_AGENT,
             "X-App-Version": AudiAPI.HDR_XAPP_VERSION,

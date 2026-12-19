@@ -2,12 +2,18 @@
 
 import json
 import logging
-from datetime import timedelta, datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime, timedelta
+
+from aiohttp import ClientResponseError
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import AuthenticationError
+from .exceptions import (
+    AccessTokenRejected,
+    AudiConnectError,
+    AuthenticationError,
+    VehicleListUnavailable,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,14 +72,24 @@ class AudiVehicleClient:
             else "https://app-api.live-my.audi.com/vgql/v1/graphql"
         )
 
-        _, rsptxt = await self._api.request(
+        response, rsptxt = await self._api.request(
             "POST", graphql_url, json.dumps(graphql_query),
             headers=headers, allow_redirects=False, rsp_wtxt=True,
         )
+        if response.status == 401:
+            raise AccessTokenRejected("Vehicle list access token rejected")
+        if response.status in (408, 429) or 500 <= response.status < 600:
+            raise VehicleListUnavailable(f"Vehicle list unavailable (HTTP {response.status})")
+        if response.status != 200:
+            raise AuthenticationError(f"Vehicle list unavailable (HTTP {response.status})")
         vins = json.loads(rsptxt)
 
         if "errors" in vins:
-            raise AuthenticationError(f"GraphQL API returned errors: {vins['errors']}")
+            for error in vins["errors"] or []:
+                extensions = error.get("extensions") if isinstance(error, dict) else None
+                if isinstance(extensions, dict) and extensions.get("code") == "UNAUTHENTICATED":
+                    raise AccessTokenRejected("Vehicle list access token rejected")
+            raise AuthenticationError("GraphQL vehicle list unavailable")
         if "data" not in vins or vins["data"] is None:
             raise AuthenticationError("No data in API response")
         if vins["data"].get("userVehicles") is None:
@@ -99,15 +115,21 @@ class AudiVehicleClient:
             )
         )
 
-    async def get_stored_position(self, vin: str) -> Optional[dict]:
+    async def get_stored_position(self, vin: str) -> dict | None:
         """Fetch vehicle parking position."""
         self._api.use_token(self._bearer_token)
         try:
-            return await self._api.get(
+            result = await self._api.get(
                 self._endpoints.cariad_url_for_vin(vin, "parkingposition")
             )
-        except Exception:
-            return None
+        except ClientResponseError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        data = result.get("data", result) if isinstance(result, dict) else None
+        if not isinstance(data, dict) or data.get("lat") is None or data.get("lon") is None:
+            raise AudiConnectError("Invalid parking position response")
+        return result
 
     async def get_tripdata(self, vin: str, kind: str) -> dict:
         """Fetch trip statistics (short-term or long-term)."""
@@ -124,15 +146,13 @@ class AudiVehicleClient:
         td_reqdata = {
             "type": "list",
             "from": "1970-01-01T00:00:00Z",
-            "to": (datetime.now(timezone.utc) + timedelta(minutes=90)).strftime(
+            "to": (datetime.now(UTC) + timedelta(minutes=90)).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             ),
         }
         return await self._api.request(
             "GET",
-            "{home}/api/bs/tripstatistics/v1/vehicles/{vin}/tripdata/{kind}".format(
-                home=await self._endpoints.home_region_setter(vin.upper()),
-                vin=vin.upper(), kind=kind,
-            ),
+            f"{await self._endpoints.home_region_setter(vin.upper())}"
+            f"/api/bs/tripstatistics/v1/vehicles/{vin.upper()}/tripdata/{kind}",
             None, params=td_reqdata, headers=headers,
         )

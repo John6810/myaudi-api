@@ -19,4 +19,4 @@ This directory contains in-depth technical reference. For project overview and q
 - **Diagrams**: Mermaid only. Rendered natively by GitHub (no external tooling needed).
 - **Language**: English everywhere — code, commits, docs.
 - **Synchronization**: PRs that touch the code MUST update the relevant document. Drift between code and docs is a bug; see PR #28 for what catching up looks like.
-- **No duplication**: this directory is for in-depth reference. The main `README.md` covers overview/quickstart; `CLAUDE.md` covers notes for AI assistants.
+- **No duplication**: this directory is for in-depth reference. The main `README.md` covers overview/quickstart. See [AGENTS.md](../AGENTS.md) for AI instructions and [Codex](codex.md) for setup and usage.

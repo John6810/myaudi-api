@@ -47,13 +47,15 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import ssl
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
-from typing import Optional
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -63,18 +65,24 @@ from fastapi.responses import JSONResponse
 from prometheus_client import Counter, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi import Limiter
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from audi_connect.actions import validate_climate_precision
 from audi_connect.api import AudiAPI
 from audi_connect.auth import AudiAuth
-from audi_connect.vehicle import AudiVehicle
-from audi_connect.watcher import check_vehicles
 from audi_connect.exceptions import (
     AudiConnectError,
+    CommandResponseError,
+    RefreshTokenRejected,
+    RequestTimeoutError,
     SpinRequiredError,
+    TemperaturePrecisionError,
 )
+from audi_connect.utils import has_coordinates
+from audi_connect.vehicle import AudiVehicle
+from audi_connect.watcher import check_vehicles
 
 # ---------------------------------------------------------------------------
 # Config
@@ -93,6 +101,7 @@ TZ = ZoneInfo(os.getenv("TZ", "Europe/Paris"))
 
 # Re-authenticate every 45 minutes (tokens expire after ~1h)
 TOKEN_REFRESH_INTERVAL = 45 * 60
+AUTH_FAILURE_COOLDOWN = 15 * 60
 
 # Cache vehicle data to avoid hammering Audi's API (default: 4 hours)
 DATA_CACHE_TTL = int(os.getenv("AUDI_CACHE_TTL", "14400"))
@@ -137,7 +146,8 @@ class RequestIdFilter(logging.Filter):
     """Stamp record.request_id from the contextvar so the format string can render it."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = request_id_ctx.get()
+        rid = request_id_ctx.get()
+        record.request_id = rid if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rid) and len(rid) != 17 else "-"
         return True
 
 
@@ -145,6 +155,9 @@ for _h in logging.getLogger().handlers:
     _h.addFilter(RequestIdFilter())
 
 from audi_connect.logging_utils import RedactingFilter
+
+logging.getLogger("uvicorn.access").addFilter(RedactingFilter())
+logging.getLogger("uvicorn.error").addFilter(RedactingFilter())
 for _h in logging.getLogger().handlers:
     _h.addFilter(RedactingFilter())
 
@@ -195,41 +208,61 @@ audi_backend_request_duration_seconds = Histogram(
 # ---------------------------------------------------------------------------
 # Audi Connect Client (cached auth, fully async)
 # ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _Read:
+    updated: float | None
+    next_read: float
+    unavailable: bool = False
+
+
+@dataclass(frozen=True)
+class _CacheEntry:
+    status: _Read | None = None
+    position: _Read | None = None
+    trips: _Read | None = None
+
+
 class AudiClient:
     """Async API client for Audi Connect with cached authentication."""
 
     def __init__(self):
-        self._session: Optional[aiohttp.ClientSession] = None
-        self._auth: Optional[AudiAuth] = None
+        self._session: aiohttp.ClientSession | None = None
+        self._auth: AudiAuth | None = None
         self.vehicles: list[AudiVehicle] = []
         self.authenticated = False
-        self._auth_time = 0.0
+        self._auth_time = 0.0  # Monotonic origin of the current token set.
+        self._auth_retry_after = 0.0
         self._auth_lock = asyncio.Lock()
-        self._last_update = 0.0
+        self._cache: dict[AudiVehicle, _CacheEntry] = {}
         self._update_lock = asyncio.Lock()
+        self.latest_actions: dict[tuple[str, str], object] = {}
+        self.action_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     def _needs_refresh(self) -> bool:
         if not self.authenticated:
             return True
-        return (time.time() - self._auth_time) > TOKEN_REFRESH_INTERVAL
+        return (monotonic() - self._auth_time) >= TOKEN_REFRESH_INTERVAL
+
+    @property
+    def auth_cooling_down(self) -> bool:
+        return monotonic() < self._auth_retry_after
 
     async def ensure_auth(self) -> bool:
         """Login if needed (expired or missing). Thread-safe via lock.
 
         Tries an incremental token refresh first (3 upstream calls vs ~10
-        for a full login); falls back to login() if refresh fails or no
-        auth context exists yet.
+        for a full login); reauthenticate only for a rejected or missing grant.
         """
         if not self._needs_refresh():
             return True
         async with self._auth_lock:
             if not self._needs_refresh():
                 return True
-            # Try a token refresh first (3 upstream calls vs ~10 for
-            # full login). Fall back to login() if refresh fails or
-            # if we don't have an auth context yet.
+            # Recheck inside the lock so queued requests share the same failure.
+            if self.auth_cooling_down:
+                return False
             if self._auth is not None and self.authenticated:
-                elapsed = int(time.time() - self._auth_time)
+                elapsed = int(monotonic() - self._auth_time)
                 try:
                     # force=True: our refresh interval (45min) is shorter than
                     # the MBB expiry the freshness gate keys on (1h). Without
@@ -238,21 +271,28 @@ class AudiClient:
                     # threshold — tokens silently died at the 1h mark and every
                     # Audi call 401'd until a pod restart. Seen in prod.
                     if await self._auth.refresh_tokens(elapsed, force=True):
-                        self._auth_time = time.time()
+                        self._auth_time = monotonic()
                         log.info("Tokens refreshed (no full re-login)")
                         audi_auth_refresh_total.labels(result="refresh_success").inc()
                         return True
                     # False — no usable auth context (e.g. missing refresh
                     # token): fall through to full login.
-                except Exception as e:
-                    log.warning("Token refresh failed (%s) — falling back to full login", e)
+                except RefreshTokenRejected:
+                    log.warning("Refresh grant rejected; starting a new session")
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
-                    # Fall through to full login.
-            return await self.login()
+                except Exception as exc:
+                    self._auth_retry_after = monotonic() + AUTH_FAILURE_COOLDOWN
+                    log.warning("Refresh unavailable: %s", type(exc).__name__)
+                    audi_auth_refresh_total.labels(result="refresh_failure").inc()
+                    return False
+            if await self.login():
+                return True
+            self._auth_retry_after = monotonic() + AUTH_FAILURE_COOLDOWN
+            return False
 
     async def login(self) -> bool:
         """Full authentication flow."""
-        log.info("Connecting to Audi Connect (%s)...", AUDI_USERNAME)
+        log.info("Connecting to Audi Connect...")
         t0 = time.time()
         try:
             if self._session is None:
@@ -263,74 +303,145 @@ class AudiClient:
             api = AudiAPI(self._session)
             self._auth = AudiAuth(api, country=AUDI_COUNTRY, spin=AUDI_SPIN, api_level=AUDI_API_LEVEL)
 
-            def _on_verification(info: dict) -> None:
-                # EU device-code flow needs a one-time manual approval. Headless
-                # server: surface the URL + code in logs so an operator can act.
-                # After approval the refresh token is persisted and reused.
-                url = info.get("verification_uri_complete") or info.get("verification_uri")
+            def _on_verification(_info: dict) -> None:
+                # The prompt is a credential, never a server diagnostic.
                 log.warning(
-                    "myAudi device approval REQUIRED — open %s and sign in "
-                    "(user code: %s). Waiting up to %ss for approval.",
-                    url, info.get("user_code"), info.get("expires_in"),
+                    "myAudi device approval required. Use the CLI in a secure terminal "
+                    "to initialize the persistent session before starting the server."
                 )
 
             vehicle_list = await self._auth.login(
-                AUDI_USERNAME, AUDI_PASSWORD, on_verification=_on_verification
+                AUDI_USERNAME, AUDI_PASSWORD, on_verification=_on_verification,
+                refresh_after=TOKEN_REFRESH_INTERVAL,
             )
             self.vehicles = [AudiVehicle(self._auth, v) for v in vehicle_list]
+            self._cache.clear()
 
+            # A successful inventory lookup can reuse tokens issued well before startup.
+            self._auth_time = monotonic() - self._auth.token_age_seconds
             self.authenticated = True
-            self._auth_time = time.time()
             log.info("Authenticated — %d vehicle(s)", len(self.vehicles))
             audi_auth_refresh_total.labels(result="success").inc()
             audi_backend_request_duration_seconds.labels(endpoint="login").observe(time.time() - t0)
             return True
 
         except Exception as e:
-            log.error("Authentication failed: %s", e)
+            log.error("Authentication failed: %s", type(e).__name__)
             self.authenticated = False
             audi_auth_refresh_total.labels(result="failure").inc()
             return False
 
-    async def update_vehicles(self, force: bool = False) -> None:
-        """Update all vehicles data, respecting cache TTL."""
-        now = time.time()
-        if not force and (now - self._last_update) < DATA_CACHE_TTL:
-            audi_cache_operation_total.labels(operation="hit").inc()
-            return
+    @property
+    def cache_age(self) -> int | None:
+        """Age of the oldest successful status, or unknown for an incomplete fleet."""
+        times = []
+        for vehicle in self.vehicles:
+            entry = self._cache.get(vehicle)
+            if not entry or not entry.status or entry.status.updated is None:
+                return None
+            times.append(entry.status.updated)
+        return int(monotonic() - min(times)) if times else None
+
+    async def update_vehicles(
+        self, force: bool = False, *, vehicles: list[AudiVehicle] | None = None,
+        position_only: bool = False, brief: bool = False,
+    ) -> set[AudiVehicle]:
+        """Coalesce concurrent reads independently for each requested domain."""
+        targets = self.vehicles if vehicles is None else vehicles
+        domains = ("position",) if position_only else ("status", "position")
+        if not position_only and not brief:
+            domains += ("trips",)
+        before = {v: self._cache.get(v, _CacheEntry()) for v in targets}
+
+        def due(vehicle, entry, domain):
+            read = getattr(entry, domain)
+            return read is None or (
+                read is getattr(before[vehicle], domain) and (force or monotonic() >= read.next_read)
+            )
+
+        def missing():
+            failed = set()
+            for vehicle in targets:
+                entry = self._cache.get(vehicle)
+                if not entry or any(
+                    (read := getattr(entry, key)) is None or read.unavailable for key in domains
+                ):
+                    failed.add(vehicle)
+            return failed
+
+        if not any(due(v, entry, key) for v, entry in before.items() for key in domains):
+            unavailable = missing()
+            audi_cache_operation_total.labels(operation="backoff" if unavailable else "hit").inc()
+            return unavailable
         async with self._update_lock:
-            # Double-check after acquiring lock
-            if not force and (time.time() - self._last_update) < DATA_CACHE_TTL:
-                audi_cache_operation_total.labels(operation="hit").inc()
-                return
-            audi_cache_operation_total.labels(operation="miss").inc()
-            t0 = time.time()
-            log.info("Updating vehicle data%s...", " (forced)" if force else " (cache expired)")
-            for vehicle in self.vehicles:
+            started = monotonic()
+            fetched = False
+            for vehicle in targets:
+                if vehicle not in self.vehicles:
+                    continue
+                entry = self._cache.get(vehicle, _CacheEntry())
+                needed = {key for key in domains if due(vehicle, entry, key)}
+                if not needed:
+                    continue
+                fetched = True
+                # Only domains being mutated become unavailable during a refresh.
+                pending = replace(entry, **dict.fromkeys(needed))
+                self._cache[vehicle] = pending
                 try:
-                    await vehicle.update()
-                except Exception as e:
-                    log.error("Failed to update %s: %s", vehicle.vin, e)
-            self._last_update = time.time()
-            audi_backend_request_duration_seconds.labels(endpoint="update").observe(time.time() - t0)
-            log.info("Vehicle data cached for %ds", DATA_CACHE_TTL)
+                    await vehicle.update(status="status" in needed, position="position" in needed,
+                                         trips="trips" in needed)
+                except Exception as exc:
+                    log.error("Vehicle update failed: %s", type(exc).__name__)
+                    if self._cache.get(vehicle) is pending:
+                        outage = _Read(None, monotonic() + MIN_WATCH_INTERVAL, unavailable=True)
+                        self._cache[vehicle] = replace(entry, **dict.fromkeys(needed, outage))
+                    continue
+                if self._cache.get(vehicle) is not pending:
+                    continue
+                now = monotonic()
+                fresh = _Read(now, now + DATA_CACHE_TTL)
+                failed = _Read(None, now + MIN_WATCH_INTERVAL)
+                status = fresh if vehicle.status_available else replace(failed, unavailable=True)
+                position = fresh if vehicle.position is not None or vehicle.is_moving else failed
+                trips = failed if vehicle.trip_read_failed else fresh
+                self._cache[vehicle] = _CacheEntry(
+                    status if "status" in needed else entry.status,
+                    position if "position" in needed else entry.position,
+                    trips if "trips" in needed else entry.trips,
+                )
+            unavailable = missing()
+            operation = "miss" if fetched else "backoff" if unavailable else "hit"
+            audi_cache_operation_total.labels(operation=operation).inc()
+            if fetched:
+                audi_backend_request_duration_seconds.labels(endpoint="update").observe(monotonic() - started)
+            return unavailable
 
-    def invalidate_cache(self) -> None:
-        """Force next update_vehicles() call to refresh data."""
+    def invalidate_cache(self, vehicle: AudiVehicle | None = None) -> None:
+        """Discard the affected data and prevent in-flight reads from restoring it."""
         audi_cache_operation_total.labels(operation="invalidate").inc()
-        self._last_update = 0.0
+        for target in self.vehicles:
+            if vehicle is None or target.vin.upper() == vehicle.vin.upper():
+                self._cache[target] = _CacheEntry()
 
-    def get_vehicle(self, vin: str) -> Optional[AudiVehicle]:
+    def get_vehicle(self, vin: str) -> AudiVehicle | None:
         """Find a vehicle by VIN (case-insensitive)."""
         for v in self.vehicles:
             if v.vin.upper() == vin.upper():
                 return v
         return None
 
-    async def close(self):
-        if self._session:
-            await self._session.close()
-            self._session = None
+    async def close(self) -> None:
+        """Drop all state tied to the outgoing HTTP session."""
+        session, self._session = self._session, None
+        self._auth_retry_after = 0.0
+        self.authenticated = False
+        self._auth = None
+        self.vehicles.clear()
+        self._cache.clear()
+        self.latest_actions.clear()
+        self.action_locks.clear()
+        if session is not None:
+            await session.close()
 
 
 # ---------------------------------------------------------------------------
@@ -338,9 +449,6 @@ class AudiClient:
 # ---------------------------------------------------------------------------
 client = AudiClient()
 
-
-_watcher_task: Optional[asyncio.Task] = None
-_login_task: Optional[asyncio.Task] = None
 
 # Date (local TZ) on which the last goodnight check fired. Used to ensure
 # a single fire per day across multiple watcher cycles. None = never fired.
@@ -352,7 +460,8 @@ async def _goodnight_check(vehicles, on_alert) -> None:
     least one alert is raised.
 
     Alerts:
-      - "unlocked"  if vehicle.doors_trunk_status != "Locked"
+      - "unlocked" for explicit open or unlocked access
+      - "lock_unknown" when access telemetry is insufficient
       - "unplugged" if vehicle.plug_state is not None and != "connected"
 
     For ICE vehicles (plug_state is None), the plug check is skipped silently
@@ -363,9 +472,11 @@ async def _goodnight_check(vehicles, on_alert) -> None:
         checks = {}
 
         # Lock check — always applicable
-        locked = vehicle.doors_trunk_status == "Locked"
+        locked = vehicle.sensor_access[0]
         checks["locked"] = locked
-        if not locked:
+        if locked is None:
+            alerts.append("lock_unknown")
+        elif not locked:
             alerts.append("unlocked")
 
         # Plug check — only when the vehicle reports a plug state at all
@@ -394,24 +505,32 @@ async def _send_webhook(payload: dict) -> None:
         sig = hmac.new(WEBHOOK_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
         headers["X-Audi-Signature"] = f"sha256={sig}"
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                WEBHOOK_URL, data=body, headers=headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning("Webhook returned HTTP %d", resp.status)
+        async with aiohttp.ClientSession() as session, session.post(
+            WEBHOOK_URL, data=body, headers=headers, allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            if resp.status >= 300:
+                log.warning("Webhook returned HTTP %d", resp.status)
     except Exception as e:
-        log.warning("Webhook failed: %s", e)
+        log.warning("Webhook failed: %s", type(e).__name__)
+
+
+async def _poll_vehicles(prev_states, on_change):
+    """Run one REST poll using the shared cache coordinator."""
+    vehicles = client.vehicles
+    failed = await client.update_vehicles(force=True, brief=True)
+    fresh = [v for v in vehicles if v not in failed and v in client.vehicles]
+    await check_vehicles(fresh, prev_states, on_change=on_change, refresh=False)
+    return fresh
 
 
 async def _background_watcher() -> None:
     """Background task that polls vehicle data and sends webhooks on state changes."""
     prev_states: dict[str, dict] = {}
-    log.info("Background watcher started (interval: %ds, webhook: %s)", WATCH_INTERVAL, WEBHOOK_URL or "none")
+    log.info("Background watcher started (interval: %ds, webhook: %s)", WATCH_INTERVAL, bool(WEBHOOK_URL))
 
     async def _on_change(vehicle, changes, state):
-        log.info("State change for %s: %s", vehicle.vin, changes)
+        log.info("State change: %s", sorted(changes))
         await _send_webhook({
             "event": "state_change",
             "vin": vehicle.vin,
@@ -422,7 +541,7 @@ async def _background_watcher() -> None:
         })
 
     async def _on_goodnight_alert(vehicle, alerts, checks):
-        log.warning("Goodnight alert for %s: %s", vehicle.vin, alerts)
+        log.warning("Goodnight alert (%d items)", len(alerts))
         await _send_webhook({
             "event": "goodnight_check",
             "vin": vehicle.vin,
@@ -437,23 +556,22 @@ async def _background_watcher() -> None:
         try:
             if not await client.ensure_auth():
                 continue
-            await client.update_vehicles(force=True)
-            await check_vehicles(client.vehicles, prev_states, on_change=_on_change)
+            fresh = await _poll_vehicles(prev_states, _on_change)
 
             # Goodnight check — fire once per day at the configured local hour.
             # The WATCH_INTERVAL (>=15min) is fine-grained enough that the
             # target hour window is always caught.
-            if GOODNIGHT_HOUR > 0:
+            if GOODNIGHT_HOUR > 0 and fresh:
                 global _last_goodnight_date
                 now = datetime.now(TZ)
                 if now.hour == GOODNIGHT_HOUR and _last_goodnight_date != now.date():
                     _last_goodnight_date = now.date()
                     try:
-                        await _goodnight_check(client.vehicles, _on_goodnight_alert)
+                        await _goodnight_check(fresh, _on_goodnight_alert)
                     except Exception as e:
-                        log.error("Goodnight check failed: %s", e)
+                        log.error("Goodnight check failed: %s", type(e).__name__)
         except Exception as e:
-            log.error("Watcher error: %s", e)
+            log.error("Watcher error: %s", type(e).__name__)
 
 
 @asynccontextmanager
@@ -462,26 +580,30 @@ async def lifespan(app: FastAPI):
 
     The initial login runs as a background task rather than blocking startup:
     for EU accounts the device-code flow can wait minutes for a one-time manual
-    approval (the URL is logged at WARNING), and blocking here would freeze the
+    approval, and blocking here would freeze the
     ASGI app — `/health`/`/ready` must stay responsive so K8s probes don't kill
     the pod mid-approval. `/ready` reports 503 until `client.authenticated` flips.
     """
-    global _watcher_task, _login_task
-    if not AUDI_USERNAME or not AUDI_PASSWORD:
-        log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
-    else:
-        # Go through ensure_auth (lock-protected, refresh-aware) rather than
-        # login() directly, so the initial login can't race the watcher's own
-        # ensure_auth into two concurrent device-code flows.
-        _login_task = asyncio.create_task(client.ensure_auth())
-    if WATCH_INTERVAL > 0:
-        _watcher_task = asyncio.create_task(_background_watcher())
-    yield
-    if _login_task:
-        _login_task.cancel()
-    if _watcher_task:
-        _watcher_task.cancel()
-    await client.close()
+    workers = []
+    try:
+        if not AUDI_USERNAME or not AUDI_PASSWORD:
+            log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
+        else:
+            # The auth lock keeps startup and watcher logins mutually exclusive.
+            workers.append(asyncio.create_task(client.ensure_auth()))
+        if WATCH_INTERVAL > 0:
+            workers.append(asyncio.create_task(_background_watcher()))
+        yield
+    finally:
+        for task in workers:
+            task.cancel()
+        try:
+            # Join both workers even if one already failed or was cancelled.
+            for result in await asyncio.gather(*workers, return_exceptions=True):
+                if isinstance(result, Exception):
+                    log.error("Background task failed: %s", type(result).__name__)
+        finally:
+            await client.close()
 
 
 limiter = Limiter(key_func=get_remote_address)
@@ -548,8 +670,7 @@ async def _require_auth():
 def _get_vehicle_or_404(vin: str) -> AudiVehicle:
     vehicle = client.get_vehicle(vin)
     if not vehicle:
-        available = [v.vin for v in client.vehicles]
-        raise HTTPException(status_code=404, detail=f"VIN '{vin}' not found. Available: {', '.join(available)}")
+        raise HTTPException(status_code=404, detail="Vehicle not found")
     return vehicle
 
 
@@ -557,13 +678,12 @@ def _get_vehicle_or_404(vin: str) -> AudiVehicle:
 @app.get("/health")
 @limiter.limit("60/minute")
 async def health(request: Request):
-    cache_age = int(time.time() - client._last_update) if client._last_update else None
     return {
         "status": "ok" if client.authenticated else "degraded",
         "authenticated": client.authenticated,
-        "vehicles": [{"vin": v.vin, "model": v.model, "title": v.title} for v in client.vehicles],
+        "vehicles": [],  # Compatibility only; fleet details require GET /vehicles.
         "cache_ttl": DATA_CACHE_TTL,
-        "cache_age": cache_age,
+        "cache_age": client.cache_age,
         "timestamp": datetime.now(TZ).isoformat(),
     }
 
@@ -571,9 +691,11 @@ async def health(request: Request):
 # --- Readiness ---
 @app.get("/ready")
 async def ready(request: Request):
-    """Readiness probe — strict. 503 if not authenticated to Audi Connect."""
+    """Passive probe. Allow demand-driven recovery once the cooldown expires."""
     if not client.authenticated:
         raise HTTPException(status_code=503, detail="Not authenticated to Audi Connect")
+    if client.auth_cooling_down:
+        raise HTTPException(status_code=503, detail="Authentication temporarily unavailable")
     return {"status": "ready"}
 
 
@@ -591,18 +713,24 @@ async def list_vehicles(request: Request):
     }
 
 
+async def _read_vehicles(vin: str | None, *, position_only: bool = False, brief: bool = False):
+    vehicles = [_get_vehicle_or_404(vin)] if vin else client.vehicles
+    failed = await client.update_vehicles(vehicles=vehicles, position_only=position_only, brief=brief) or set()
+    if failed and len(failed) == len(vehicles):
+        raise HTTPException(status_code=503, detail="Vehicle data unavailable; retry later")
+    partial = {"unavailable": [v.vin for v in vehicles if v in failed]} if failed else {}
+    return [v for v in vehicles if v not in failed], partial
+
+
 # --- Status ---
 @app.get("/status", dependencies=[Depends(require_api_key)])
 @limiter.limit("30/minute")
-async def get_status(request: Request, vin: Optional[str] = Query(None, description="Filter by VIN")):
+async def get_status(request: Request, vin: str | None = Query(None, description="Filter by VIN")):
     await _require_auth()
-    await client.update_vehicles()
-
-    vehicles = client.vehicles
-    if vin:
-        vehicles = [_get_vehicle_or_404(vin)]
+    vehicles, partial = await _read_vehicles(vin)
 
     return {
+        **partial,
         "count": len(vehicles),
         "vehicles": [
             {"vin": v.vin, "model": v.model, "title": v.title, **v.get_dashboard()}
@@ -614,16 +742,13 @@ async def get_status(request: Request, vin: Optional[str] = Query(None, descript
 # --- Brief status ---
 @app.get("/brief", dependencies=[Depends(require_api_key)])
 @limiter.limit("30/minute")
-async def get_brief(request: Request, vin: Optional[str] = Query(None, description="Filter by VIN")):
+async def get_brief(request: Request, vin: str | None = Query(None, description="Filter by VIN")):
     """Quick status: locked, position, range — the essentials."""
     await _require_auth()
-    await client.update_vehicles()
-
-    vehicles = client.vehicles
-    if vin:
-        vehicles = [_get_vehicle_or_404(vin)]
+    vehicles, partial = await _read_vehicles(vin, brief=True)
 
     return {
+        **partial,
         "vehicles": [v.get_brief() for v in vehicles],
     }
 
@@ -631,25 +756,21 @@ async def get_brief(request: Request, vin: Optional[str] = Query(None, descripti
 # --- Position ---
 @app.get("/position", dependencies=[Depends(require_api_key)])
 @limiter.limit("30/minute")
-async def get_position(request: Request, vin: Optional[str] = Query(None, description="Filter by VIN")):
+async def get_position(request: Request, vin: str | None = Query(None, description="Filter by VIN")):
     await _require_auth()
-    await client.update_vehicles()
-
-    vehicles = client.vehicles
-    if vin:
-        vehicles = [_get_vehicle_or_404(vin)]
+    vehicles, partial = await _read_vehicles(vin, position_only=True)
 
     results = []
     for vehicle in vehicles:
         pos = vehicle.position
         data = {"vin": vehicle.vin, "title": vehicle.title, "is_moving": vehicle.is_moving}
-        if pos and pos.get("latitude"):
+        if has_coordinates(pos):
             data["latitude"] = pos["latitude"]
             data["longitude"] = pos["longitude"]
             data["google_maps"] = f"https://www.google.com/maps?q={pos['latitude']},{pos['longitude']}"
         results.append(data)
 
-    return {"vehicles": results}
+    return {"vehicles": results, **partial}
 
 
 # --- Last parked ---
@@ -657,7 +778,7 @@ async def get_position(request: Request, vin: Optional[str] = Query(None, descri
 @limiter.limit("30/minute")
 async def get_last_parked(
     request: Request,
-    vin: Optional[str] = Query(None, description="Filter by VIN. If omitted, the first vehicle is used."),
+    vin: str | None = Query(None, description="Filter by VIN. If omitted, the first vehicle is used."),
 ):
     """Last known parking position for a vehicle, with Google Maps link.
 
@@ -667,8 +788,6 @@ async def get_last_parked(
     startup before watcher cycle completed).
     """
     await _require_auth()
-    await client.update_vehicles()
-
     if vin:
         vehicle = _get_vehicle_or_404(vin)
     else:
@@ -676,11 +795,12 @@ async def get_last_parked(
             raise HTTPException(status_code=404, detail="No vehicles available")
         vehicle = client.vehicles[0]
 
+    await _read_vehicles(vehicle.vin, position_only=True)
     pos = vehicle.position
-    if not pos or not pos.get("latitude") or not pos.get("longitude"):
+    if not has_coordinates(pos):
         raise HTTPException(
             status_code=404,
-            detail=f"No parking position available for VIN {vehicle.vin} (vehicle may be moving or fetch failed)",
+            detail="No parking position available (vehicle may be moving or fetch failed)",
         )
 
     lat = pos["latitude"]
@@ -694,6 +814,9 @@ async def get_last_parked(
     }
 
 
+_ACTION_FAILURE_DETAIL = "Command outcome uncertain. Check vehicle state before repeating the command."
+
+
 # --- Lock / Unlock ---
 @app.post("/{vin}/lock", dependencies=[Depends(require_api_key)])
 @limiter.limit("5/minute")
@@ -701,15 +824,11 @@ async def lock_vehicle(request: Request, vin: str, confirm: bool = Query(False, 
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:
-        await _track_action("lock", vehicle, vehicle.lock())
-        result = {"status": "sent", "action": "lock", "vin": vehicle.vin}
-        if confirm:
-            result.update(await _confirm_action(vehicle, "doors_trunk", "Locked"))
-        return result
+        return await _track_action("lock", vehicle, vehicle.lock, confirm)
     except SpinRequiredError:
         raise HTTPException(status_code=400, detail="S-PIN not configured")
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 @app.post("/{vin}/unlock", dependencies=[Depends(require_api_key)])
@@ -718,31 +837,27 @@ async def unlock_vehicle(request: Request, vin: str, confirm: bool = Query(False
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:
-        await _track_action("unlock", vehicle, vehicle.unlock())
-        result = {"status": "sent", "action": "unlock", "vin": vehicle.vin}
-        if confirm:
-            result.update(await _confirm_action(vehicle, "doors_trunk", "Closed"))
-        return result
+        return await _track_action("unlock", vehicle, vehicle.unlock, confirm)
     except SpinRequiredError:
         raise HTTPException(status_code=400, detail="S-PIN not configured")
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 # --- Climate ---
 @app.post("/{vin}/climate/start", dependencies=[Depends(require_api_key)])
 @limiter.limit("5/minute")
 async def start_climate(request: Request, vin: str, temp: float = Query(21.0, ge=16, le=30, description="Temperature in C"), confirm: bool = Query(False)):
+    try:
+        validate_climate_precision(temp, AUDI_API_LEVEL)
+    except TemperaturePrecisionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:
-        await _track_action("climate_start", vehicle, vehicle.start_climatisation(temp_c=temp))
-        result = {"status": "sent", "action": "climate_start", "temperature": temp, "vin": vehicle.vin}
-        if confirm:
-            result.update(await _confirm_action(vehicle, "climatisation", None))
-        return result
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return await _track_action("climate_start", vehicle, lambda: vehicle.start_climatisation(temp_c=temp), confirm, temperature=temp)
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 @app.post("/{vin}/climate/stop", dependencies=[Depends(require_api_key)])
@@ -751,13 +866,9 @@ async def stop_climate(request: Request, vin: str, confirm: bool = Query(False))
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:
-        await _track_action("climate_stop", vehicle, vehicle.stop_climatisation())
-        result = {"status": "sent", "action": "climate_stop", "vin": vehicle.vin}
-        if confirm:
-            result.update(await _confirm_action(vehicle, "climatisation", None))
-        return result
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return await _track_action("climate_stop", vehicle, vehicle.stop_climatisation, confirm)
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 # --- Heater ---
@@ -767,13 +878,9 @@ async def start_heater(request: Request, vin: str, duration: int = Query(30, ge=
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:
-        await _track_action("heater_start", vehicle, vehicle.start_preheater(duration=duration))
-        result = {"status": "sent", "action": "heater_start", "duration": duration, "vin": vehicle.vin}
-        if confirm:
-            result.update(await _confirm_action(vehicle, None, None))
-        return result
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return await _track_action("heater_start", vehicle, lambda: vehicle.start_preheater(duration=duration), confirm, duration=duration)
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 @app.post("/{vin}/heater/stop", dependencies=[Depends(require_api_key)])
@@ -782,45 +889,65 @@ async def stop_heater(request: Request, vin: str, confirm: bool = Query(False)):
     await _require_auth()
     vehicle = _get_vehicle_or_404(vin)
     try:
-        await _track_action("heater_stop", vehicle, vehicle.stop_preheater())
-        result = {"status": "sent", "action": "heater_stop", "vin": vehicle.vin}
-        if confirm:
-            result.update(await _confirm_action(vehicle, None, None))
-        return result
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return await _track_action("heater_stop", vehicle, vehicle.stop_preheater, confirm)
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
-async def _confirm_action(vehicle: AudiVehicle, check_field: Optional[str], expected_value: Optional[str]) -> dict:
-    """Wait a few seconds, re-fetch vehicle data via the cache-coordinated path,
-    and check if the action was applied. Goes through client.update_vehicles()
-    so concurrent confirms are serialized by _update_lock and don't fan out
-    parallel selectivestatus calls against the ~6 req/h Audi budget."""
-    client.invalidate_cache()
-    await asyncio.sleep(5)
-    try:
-        await client.update_vehicles(force=True)
-        dashboard = vehicle.get_dashboard()
-        confirmed = True
-        if check_field and expected_value:
-            confirmed = dashboard.get(check_field) == expected_value
-        return {"status": "confirmed" if confirmed else "pending", "vehicle_status": dashboard}
-    except Exception as e:
-        log.warning("Could not confirm action: %s", e)
-        return {"status": "sent_unconfirmed", "detail": str(e)}
-
-
-async def _track_action(action: str, vehicle: AudiVehicle, coro):
-    """Wrap an action coroutine to emit Prometheus metrics."""
-    t0 = time.time()
-    try:
-        await coro
-    except Exception:
-        audi_action_total.labels(action=action, result="failure").inc()
-        raise
-    finally:
-        audi_backend_request_duration_seconds.labels(endpoint=action).observe(time.time() - t0)
+async def _track_action(action: str, vehicle: AudiVehicle, send, confirm: bool, **details):
+    """Send once at the route level; verify separately from the send metrics."""
+    domain = "access" if action in ("lock", "unlock") else action.partition("_")[0]
+    key = (vehicle.vin.upper(), domain)
+    generation = object()
+    # Hold through all business retries, but never through the confirmation delay.
+    async with client.action_locks.setdefault(key, asyncio.Lock()):
+        if client.get_vehicle(vehicle.vin) is not vehicle:
+            raise HTTPException(status_code=409, detail="Vehicle session changed before dispatch")
+        client.latest_actions[key] = generation
+        previous = vehicle.action_observation(action)[0] if confirm else None
+        sent_at = datetime.now(UTC)
+        t0 = time.time()
+        try:
+            await send()
+            client.invalidate_cache(vehicle)
+        except CommandResponseError:
+            client.invalidate_cache(vehicle)
+            audi_action_total.labels(action=action, result="failure").inc()
+            return {
+                "status": "sent_unconfirmed", "action": action, "vin": vehicle.vin, **details,
+                "detail": "Incomplete response. Check vehicle state before repeating the command.",
+            }
+        except (Exception, asyncio.CancelledError) as exc:
+            # A lost response doesn't establish that Audi rejected the command.
+            if isinstance(exc, (RequestTimeoutError, TimeoutError, ConnectionError,
+                                aiohttp.ClientConnectionError, asyncio.CancelledError)):
+                client.invalidate_cache(vehicle)
+            audi_action_total.labels(action=action, result="failure").inc()
+            raise
+        finally:
+            audi_backend_request_duration_seconds.labels(endpoint=action).observe(time.time() - t0)
     audi_action_total.labels(action=action, result="success").inc()
+    result = {"status": "sent", "action": action, "vin": vehicle.vin, **details}
+    if not confirm:
+        return result
+
+    def current():
+        return client.get_vehicle(vehicle.vin) is vehicle and client.latest_actions.get(key) is generation
+
+    result["status"] = "sent_unconfirmed"
+    await asyncio.sleep(5)
+    if not current():
+        return result
+    try:
+        failed = await client.update_vehicles(force=True, vehicles=[vehicle])
+        if failed or not current():
+            return result
+        result["vehicle_status"] = vehicle.get_dashboard()
+        result["status"] = vehicle.confirmation_status(action, sent_at, previous, datetime.now(UTC))
+    except Exception as exc:
+        log.warning("Could not confirm action: %s", type(exc).__name__)
+        result["detail"] = "Vehicle status unavailable"
+    return result
 
 
 # ---------------------------------------------------------------------------

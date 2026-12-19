@@ -2,8 +2,11 @@
 
 import json
 import os
-import time
+import stat
 import tempfile
+import time
+from pathlib import Path
+
 import pytest
 
 from audi_connect.oauth_state import OAuthState
@@ -37,6 +40,52 @@ def _make_state() -> OAuthState:
 
 
 class TestTokenStore:
+    def test_publish_only_complete_private_file(self, tmp_path, monkeypatch):
+        target = tmp_path / "session.json"
+        store = TokenStore(str(target))
+        original_dump = json.dump
+        writes = []
+
+        def inspect_write(data, stream, **kwargs):
+            pending = Path(stream.name)
+            assert pending.parent == tmp_path
+            assert pending != target
+            if os.name == "posix":
+                assert stat.S_IMODE(os.fstat(stream.fileno()).st_mode) == 0o600
+            writes.append(target.exists())
+            original_dump(data, stream, **kwargs)
+
+        monkeypatch.setattr(json, "dump", inspect_write)
+        store.save(_make_state())
+        store.save(_make_state())
+        assert writes == [False, True]
+        assert list(tmp_path.iterdir()) == [target]
+        if os.name == "posix":
+            assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+    @pytest.mark.parametrize("stage", ["write", "sync", "replace"])
+    def test_failed_save_preserves_previous_cache(self, tmp_path, monkeypatch, caplog, stage):
+        target = tmp_path / "session.json"
+        store = TokenStore(str(target))
+        store.save(_make_state())
+        previous = target.read_bytes()
+
+        def fail(*args, **kwargs):
+            if stage == "write":
+                args[1].write("{")
+            raise OSError("private-error-marker")
+
+        if stage == "write":
+            monkeypatch.setattr(json, "dump", fail)
+        else:
+            monkeypatch.setattr(os, "fsync" if stage == "sync" else "replace", fail)
+        store.save(_make_state())
+        unchanged = target.read_bytes() == previous
+        assert unchanged
+        assert list(tmp_path.iterdir()) == [target]
+        assert "Failed to save tokens" in caplog.text
+        assert "private-error-marker" not in caplog.text
+
     def test_save_and_load(self, tmp_token_file):
         store = TokenStore(tmp_token_file)
         store.save(_make_state())

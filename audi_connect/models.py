@@ -2,7 +2,7 @@
 
 import logging
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from .utils import get_attr
 
@@ -18,7 +18,7 @@ class LockState(str, Enum):
     UNKNOWN = "0"
     LOCKED = "2"
     CLOSED = "3"
-    UNLOCKED = "3"
+    UNLOCKED = CLOSED
 
 
 class DoorState(str, Enum):
@@ -36,7 +36,7 @@ class WindowState(str, Enum):
 
 
 class VehicleDataResponse:
-    OLDAPI_MAPPING = {
+    OLDAPI_MAPPING: ClassVar[dict[str, str]] = {
         "frontRightLock": "LOCK_STATE_RIGHT_FRONT_DOOR",
         "frontRightOpen": "OPEN_STATE_RIGHT_FRONT_DOOR",
         "frontLeftLock": "LOCK_STATE_LEFT_FRONT_DOOR",
@@ -58,10 +58,10 @@ class VehicleDataResponse:
     }
 
     def __init__(self, data: dict):
-        self.data_fields: list["Field"] = []
+        self.data_fields: list[Field] = []
         self.states: list[dict] = []
-        self._fields_by_name: dict[str, "Field"] = {}
-        self._legacy_access_fields_by_name: dict[str, "Field"] = {}
+        self._fields_by_name: dict[str, Field] = {}
+        self._legacy_access_fields_by_name: dict[str, Field] = {}
         self._states_by_name: dict[str, dict] = {}
 
         # Range and fuel
@@ -109,8 +109,14 @@ class VehicleDataResponse:
         self._try_append_state(data, "plugledColor", -1, ["charging", "plugStatus", "value", "ledColor"])
 
         # Climate
-        self._try_append_state(data, "climatisationState", -1, ["climatisation", "auxiliaryHeatingStatus", "value", "climatisationState"])
-        self._try_append_state(data, "climatisationState", -1, ["climatisation", "climatisationStatus", "value", "climatisationState"])
+        # Preserve the legacy combined state, but keep the sources distinct for
+        # confirmations: cabin cooling is not evidence of auxiliary heating.
+        self.thermal_states = {}
+        for domain, section in (("heater", "auxiliaryHeatingStatus"), ("climate", "climatisationStatus")):
+            path = ["climatisation", section, "value", "climatisationState"]
+            state = self._try_append_state(data, "climatisationState", -1, path)
+            if state:
+                self.thermal_states[domain] = state
         self._try_append_state(data, "remainingClimatisationTime", -1, ["climatisation", "climatisationStatus", "value", "remainingClimatisationTime_min"])
 
         # Build O(1) indexes from the lists. The lists remain authoritative
@@ -121,7 +127,7 @@ class VehicleDataResponse:
     def get_field(self, name: str) -> Optional["Field"]:
         return self._fields_by_name.get(name)
 
-    def get_state(self, name: str) -> Optional[dict]:
+    def get_state(self, name: str) -> dict | None:
         return self._states_by_name.get(name)
 
     def get_legacy_access_field(self, name: str) -> Optional["Field"]:
@@ -131,7 +137,7 @@ class VehicleDataResponse:
     def _get_from_json(self, json_data: dict, loc: list[str]) -> Any:
         child = json_data
         for key in loc:
-            if key not in child:
+            if not isinstance(child, dict) or key not in child:
                 return None
             child = child[key]
         return child
@@ -148,21 +154,33 @@ class VehicleDataResponse:
                     "tsCarCaptured": ts,
                 }))
 
-    def _try_append_state(self, json_data: dict, name: str, ts_offset: int, loc: list[str]) -> None:
+    def _try_append_state(self, json_data: dict, name: str, ts_offset: int, loc: list[str]) -> dict | None:
         val = self._get_from_json(json_data, loc)
         if val is not None:
             ts_loc = loc[:ts_offset] + ["carCapturedTimestamp"]
             ts = self._get_from_json(json_data, ts_loc)
             if ts:
-                self.states.append({"name": name, "value": val, "measure_time": ts})
+                state = {"name": name, "value": val, "measure_time": ts}
+                self.states.append(state)
+                return state
+        return None
 
     def _append_door_state(self, data: dict) -> None:
         doors = get_attr(data, "access.accessStatus.value.doors", [])
         ts = get_attr(data, "access.accessStatus.value.carCapturedTimestamp")
-        for door in doors:
-            status = door.get("status", [])
-            name = door.get("name", "")
+        seen = set()
+        self.duplicate_doors = False
+        for door in doors if isinstance(doors, list) else ():
+            if not isinstance(door, dict) or not isinstance(door.get("name"), str):
+                continue
+            status = door.get("status")
+            name = door["name"]
             if name + "Lock" not in self.OLDAPI_MAPPING:
+                continue
+            if name in seen:
+                self.duplicate_doors = True
+            seen.add(name)
+            if not isinstance(status, list) or not all(isinstance(s, str) for s in status):
                 continue
             states = set(status)
             if "unsupported" not in states:
@@ -201,9 +219,19 @@ class VehicleDataResponse:
     def _append_window_state(self, data: dict) -> None:
         windows = get_attr(data, "access.accessStatus.value.windows", [])
         ts = get_attr(data, "access.accessStatus.value.carCapturedTimestamp")
-        for window in windows:
-            name = window.get("name", "")
-            status = window.get("status", [])
+        seen = set()
+        self.duplicate_windows = False
+        for window in windows if isinstance(windows, list) else ():
+            if not isinstance(window, dict) or not isinstance(window.get("name"), str):
+                continue
+            name = window["name"]
+            if name in ("frontLeft", "frontRight", "rearLeft", "rearRight"):
+                if name in seen:
+                    self.duplicate_windows = True
+                seen.add(name)
+            status = window.get("status")
+            if not isinstance(status, list) or not all(isinstance(s, str) for s in status):
+                continue
             if not status or name + "Window" not in self.OLDAPI_MAPPING:
                 continue
             field_name = self.OLDAPI_MAPPING[name + "Window"]
@@ -234,9 +262,9 @@ class VehicleDataResponse:
 
 class Field:
     def __init__(self, data: dict):
-        self.name: Optional[str] = data.get("textId")
-        self.id: Optional[str] = data.get("id")
-        self.unit: Optional[str] = data.get("unit")
+        self.name: str | None = data.get("textId")
+        self.id: str | None = data.get("id")
+        self.unit: str | None = data.get("unit")
         self.value: Any = data.get("value")
         self.measure_time: Any = data.get("tsTssReceivedUtc") or data.get("tsCarCaptured")
         self.send_time: Any = data.get("tsCarSentUtc")
@@ -249,20 +277,47 @@ class Field:
 
 
 class TripDataResponse:
+    @staticmethod
+    def _integer(value: Any) -> int | None:
+        if isinstance(value, bool) or value is None:
+            return None
+        try:
+            return int(value)
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+    @staticmethod
+    def _consumption(value: Any) -> float | None:
+        from math import isfinite
+
+        if isinstance(value, bool) or value is None:
+            return None
+        try:
+            number = float(value)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        return number / 10 if isfinite(number) else None
+
+    @classmethod
+    def latest(cls, entries: list) -> Optional["TripDataResponse"]:
+        """Prefer the highest known odometer reading, keeping the first tie."""
+        def rank(entry: dict) -> tuple[bool, int]:
+            mileage = cls._integer(entry.get("overallMileage"))
+            return mileage is not None, mileage or 0
+
+        latest = max((item for item in entries if isinstance(item, dict)), key=rank, default=None)
+        return cls(latest) if latest is not None else None
+
     def __init__(self, data: dict):
-        self.trip_id: Optional[str] = data.get("tripID")
-        self.average_electric_consumption: Optional[float] = (
-            float(data["averageElectricEngineConsumption"]) / 10
-            if "averageElectricEngineConsumption" in data else None
+        self.trip_id: str | None = data.get("tripID")
+        self.average_electric_consumption = self._consumption(
+            data.get("averageElectricEngineConsumption")
         )
-        self.average_fuel_consumption: Optional[float] = (
-            float(data["averageFuelConsumption"]) / 10
-            if "averageFuelConsumption" in data else None
-        )
-        self.average_speed: Optional[int] = int(data["averageSpeed"]) if "averageSpeed" in data else None
-        self.mileage: Optional[int] = int(data["mileage"]) if "mileage" in data else None
-        self.start_mileage: Optional[int] = int(data["startMileage"]) if "startMileage" in data else None
-        self.travel_time: Optional[int] = int(data["traveltime"]) if "traveltime" in data else None
+        self.average_fuel_consumption = self._consumption(data.get("averageFuelConsumption"))
+        self.average_speed = self._integer(data.get("averageSpeed"))
+        self.mileage = self._integer(data.get("mileage"))
+        self.start_mileage = self._integer(data.get("startMileage"))
+        self.travel_time = self._integer(data.get("traveltime"))
         self.timestamp: Any = data.get("timestamp")
-        self.overall_mileage: Optional[int] = int(data["overallMileage"]) if "overallMileage" in data else None
-        self.zero_emission_distance: Optional[int] = int(data["zeroEmissionDistance"]) if "zeroEmissionDistance" in data else None
+        self.overall_mileage = self._integer(data.get("overallMileage"))
+        self.zero_emission_distance = self._integer(data.get("zeroEmissionDistance"))

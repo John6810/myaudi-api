@@ -38,6 +38,63 @@ class TestField:
 
 
 class TestVehicleDataResponse:
+    @pytest.mark.asyncio
+    async def test_range_without_access_never_confirms_lock(self):
+        from unittest.mock import AsyncMock
+        from audi_connect.vehicle import AudiVehicle
+
+        auth = AsyncMock()
+        auth.get_stored_vehicle_data.return_value = {
+            "access": {"accessStatus": {"value": {"doors": None}}},
+            "fuelStatus": {"rangeStatus": {"value": {
+                "carCapturedTimestamp": "now", "totalRange_km": 50,
+            }}},
+        }
+        car = AudiVehicle(auth, {"vin": "car"})
+        await car._fetch_vehicle_data()
+        assert car.get_brief()["range"] == "50 km"
+        assert car.get_brief()["locked"] == "Locked"  # compatibility only
+        assert car.get_dashboard()["access"]["state"] == "unknown"
+        assert car.action_observation("lock") == (None, None)
+
+    @pytest.mark.parametrize("broken", [None, 42, [], "bad"])
+    def test_partial_sections_preserve_zero_range(self, broken):
+        response = VehicleDataResponse({
+            "fuelStatus": {"rangeStatus": {"value": {
+                "carCapturedTimestamp": "now", "totalRange_km": 0, "primaryEngine": broken,
+            }}},
+            "charging": broken, "access": broken, "climatisation": broken,
+        })
+        assert response.get_field("TOTAL_RANGE").value == 0
+        assert response.get_state("stateOfCharge") is None
+        assert response.thermal_states == {}
+
+    @pytest.mark.parametrize("bad", [None, "locked", ["locked", {}], {}, [None]])
+    def test_partial_access_preserves_other_doors_and_windows(self, bad):
+        entries = [None, {"name": []}, {"name": "frontLeft", "status": bad},
+                   {"name": "rearRight", "status": ["closed", "locked"]}]
+        response = VehicleDataResponse({"access": {"accessStatus": {"value": {
+            "doors": entries, "windows": entries,
+        }}}})
+        assert response.get_field("LOCK_STATE_RIGHT_REAR_DOOR").value == LockState.LOCKED
+        assert response.get_field("STATE_RIGHT_REAR_WINDOW").value == WindowState.CLOSED
+        assert response.get_field("LOCK_STATE_LEFT_FRONT_DOOR") is None
+        assert response.get_field("STATE_LEFT_FRONT_WINDOW") is None
+
+    @pytest.mark.parametrize("broken", [None, {}, "bad", 42])
+    def test_invalid_access_collections(self, broken):
+        response = VehicleDataResponse({"access": {"accessStatus": {"value": {
+            "doors": broken, "windows": broken,
+        }}}})
+        assert not response.data_fields
+
+    def test_invalid_duplicate_does_not_hide_ambiguity(self):
+        response = VehicleDataResponse({"access": {"accessStatus": {"value": {"doors": [
+            {"name": "frontLeft", "status": None},
+            {"name": "frontLeft", "status": ["locked", "closed"]},
+        ]}}}})
+        assert response.duplicate_doors
+
     def _make_data(self, **overrides):
         """Build a minimal vehicle data dict."""
         base = {}

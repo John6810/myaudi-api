@@ -14,5 +14,5 @@ Motivation — link to issue if applicable (closes #XX).
 ## Checklist
 - [ ] Tests pass (`python -m pytest tests/ -v`)
 - [ ] Tested manually with real vehicle (if applicable)
-- [ ] CLAUDE.md updated (if architecture changed)
+- [ ] AGENTS.md updated (if architecture changed)
 - [ ] README.md updated (if user-facing changes)

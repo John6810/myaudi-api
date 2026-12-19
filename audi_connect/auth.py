@@ -2,16 +2,21 @@
 
 import logging
 import time
-from typing import Optional
 
+from .actions import AudiVehicleActions
 from .api import AudiAPI
 from .client import AudiVehicleClient
-from .actions import AudiVehicleActions
 from .endpoints import AudiEndpoints
+from .exceptions import (
+    AccessTokenRejected,
+    AuthenticationError,
+    RefreshTokenRejected,
+    TokenRefreshError,
+)
 from .oauth import AudiOAuth, uses_device_code
 from .oauth_state import OAuthState
 from .token_store import TokenStore
-from .exceptions import AuthenticationError, TokenRefreshError
+from .utils import parse_int
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,22 +24,23 @@ _LOGGER = logging.getLogger(__name__)
 class AudiAuth:
     """Manages Audi Connect authentication state and delegates to client/actions."""
 
-    def __init__(self, api: AudiAPI, country: str, spin: Optional[str] = None, api_level: int = 1, token_store: Optional[TokenStore] = None):
+    def __init__(self, api: AudiAPI, country: str, spin: str | None = None, api_level: int = 1, token_store: TokenStore | None = None):
         self._api = api
         self._country = country or "DE"
-        self._language: Optional[str] = None
+        self._language: str | None = None
         self._spin = spin
         self._api_level = api_level if api_level is not None else 0
         self._token_store = token_store or TokenStore()
         self._endpoints = AudiEndpoints(api, country=self._country, api_level=self._api_level)
         self._oauth = AudiOAuth(api, country)
 
-        self._state: Optional[OAuthState] = None
+        self._state: OAuthState | None = None
         self._restored_age_sec: int = 0  # age of cache-restored tokens (0 = fresh login)
+        self._state_adopted_at = time.monotonic()
 
         # Delegates (created after login)
-        self._client: Optional[AudiVehicleClient] = None
-        self._actions: Optional[AudiVehicleActions] = None
+        self._client: AudiVehicleClient | None = None
+        self._actions: AudiVehicleActions | None = None
 
     @property
     def client(self) -> AudiVehicleClient:
@@ -51,24 +57,26 @@ class AudiAuth:
     # --- Backwards-compat property proxies (read-only) ---
     # TODO: remove in a follow-up once external readers are gone.
     @property
-    def vw_token(self) -> Optional[dict]:
+    def vw_token(self) -> dict | None:
         return self._state.vw_token if self._state else None
 
     @property
-    def audi_token(self) -> Optional[dict]:
+    def audi_token(self) -> dict | None:
         return self._state.audi_token if self._state else None
 
     @property
-    def mbb_oauth_token(self) -> Optional[dict]:
+    def mbb_oauth_token(self) -> dict | None:
         return self._state.mbb_oauth_token if self._state else None
 
     @property
-    def xclient_id(self) -> Optional[str]:
+    def xclient_id(self) -> str | None:
         return self._state.xclient_id if self._state else None
 
     def _set_state(self, state: OAuthState) -> None:
         """Adopt a new OAuth state and propagate to api and endpoints."""
         self._state = state
+        self._state_adopted_at = time.monotonic()
+        self._restored_age_sec = 0
         self._language = state.language
         self._api.set_xclient_id(state.xclient_id)
 
@@ -106,7 +114,7 @@ class AudiAuth:
     async def get_stored_vehicle_data(self, vin: str) -> dict:
         return await self.client.get_stored_vehicle_data(vin)
 
-    async def get_stored_position(self, vin: str) -> Optional[dict]:
+    async def get_stored_position(self, vin: str) -> dict | None:
         return await self.client.get_stored_position(vin)
 
     async def get_tripdata(self, vin: str, kind: str) -> dict:
@@ -143,11 +151,11 @@ class AudiAuth:
         try:
             self._set_state(OAuthState.from_dict(cached))
             self._build_delegates()
-            self._restored_age_sec = int(time.time() - cached.get("saved_at", 0))
+            self._restored_age_sec = max(0, int(time.time() - cached.get("saved_at", 0)))
             _LOGGER.info("Restored tokens from cache (age: %ds)", self._restored_age_sec)
             return True
         except (KeyError, TypeError) as e:
-            _LOGGER.debug("Failed to restore cached tokens: %s", e)
+            _LOGGER.debug("Failed to restore cached tokens: %s", type(e).__name__)
             self._token_store.clear()
             return False
 
@@ -158,7 +166,10 @@ class AudiAuth:
 
     # --- Login ---
 
-    async def login(self, user: str, password: str, on_verification=None) -> list[dict]:
+    async def login(
+        self, user: str, password: str, on_verification=None, *,
+        use_cache: bool = True, refresh_after: int | None = None,
+    ) -> list[dict]:
         """Full authentication flow. Uses cached tokens if available.
 
         For European regions this uses the device-code flow (Audi enforces Play
@@ -171,31 +182,24 @@ class AudiAuth:
         get_vehicle_list() round-trip; the list is fetched as part of token
         validation either way).
         """
-        if self._try_restore_tokens():
+        if use_cache and self._try_restore_tokens():
             try:
-                # Stale access tokens are refreshed via the persisted refresh
-                # tokens rather than falling through to a full login — which on
-                # EU would demand a manual device-code re-approval.
-                # refresh_tokens() self-gates on the MBB expiry: fresh caches
-                # skip the upstream calls entirely.
-                await self.refresh_tokens(self._restored_age_sec)
-                return await self.client.get_vehicle_list()
-            except TokenRefreshError as e:
-                _LOGGER.info("Token refresh failed: %s. Re-authenticating...", e)
-                self._reset_auth_state()
-            except Exception as e:
-                # The freshness gate keys off the MBB expiry (1h), but the AZS
-                # token dies much sooner (~10min) — a restore can pass the gate
-                # and still fail validation here. Force-refresh all 3 tokens and
-                # retry once before surrendering to a full login, which on EU
-                # would cost an interactive device-code approval.
-                _LOGGER.info("Cached tokens rejected (%s) — forcing a token refresh...", e)
-                try:
-                    await self.refresh_tokens(self._restored_age_sec, force=True)
-                    return await self.client.get_vehicle_list()
-                except Exception as e2:
-                    _LOGGER.info("Forced refresh failed: %s. Re-authenticating...", e2)
-                    self._reset_auth_state()
+                # The REST refresh deadline may precede the MBB expiry threshold.
+                due = refresh_after is not None and self._restored_age_sec >= refresh_after
+                refreshed = await self.refresh_tokens(self._restored_age_sec, force=due)
+                # Without a usable grant an overdue cache would otherwise be
+                # restored again on every request. Use the existing login path.
+                if refreshed or not due:
+                    try:
+                        return await self.client.get_vehicle_list()
+                    except AccessTokenRejected:
+                        # AZS can expire before MBB. Retry validation only once.
+                        if refreshed:
+                            raise
+                        if await self.refresh_tokens(self._restored_age_sec, force=True):
+                            return await self.client.get_vehicle_list()
+            except RefreshTokenRejected:
+                _LOGGER.info("Refresh grant rejected; requesting a new session.")
 
         _LOGGER.info("Starting login to Audi Connect...")
         if uses_device_code(self._country):
@@ -211,8 +215,29 @@ class AudiAuth:
     def _reset_auth_state(self) -> None:
         """Drop cached tokens and delegates ahead of a fresh full login."""
         self._token_store.clear()
+        self._state = None
         self._client = None
         self._actions = None
+
+    @property
+    def token_age_seconds(self) -> int:
+        """Include time spent in the cache until a fresh token set is adopted."""
+        return self._restored_age_sec + int(time.monotonic() - self._state_adopted_at)
+
+    async def refresh_for_watch(self) -> bool:
+        """Return whether the next CLI poll has a usable authentication context."""
+        if self._state is None:
+            return False
+        age = self.token_age_seconds
+        # AZS is only used for GraphQL vehicle discovery, not telemetry.
+        refresh_at = 45 * 60
+        for token in (self._state.bearer_token, self._state.vw_token, self._state.mbb_oauth_token):
+            lifetime = parse_int(token.get("expires_in")) if token else None
+            if lifetime is not None:
+                refresh_at = min(refresh_at, lifetime - 5 * 60)
+        if age < refresh_at:
+            return True
+        return await self.refresh_tokens(age, force=True)
 
     async def refresh_tokens(self, elapsed_sec: int, force: bool = False) -> bool:
         """Refresh all tokens if they are about to expire.
@@ -230,12 +255,12 @@ class AudiAuth:
         """
         if self._state is None or self._state.mbb_oauth_token is None:
             return False
-        if "refresh_token" not in self._state.mbb_oauth_token:
+        if not self._state.mbb_oauth_token.get("refresh_token") or not self._state.bearer_token.get("refresh_token"):
             return False
-        if "expires_in" not in self._state.mbb_oauth_token:
-            return False
-        if not force and (elapsed_sec + 5 * 60) < self._state.mbb_oauth_token["expires_in"]:
-            return False
+        if not force:
+            lifetime = parse_int(self._state.mbb_oauth_token.get("expires_in"))
+            if lifetime is None or elapsed_sec + 5 * 60 < lifetime:
+                return False
 
         try:
             _LOGGER.info("Refreshing tokens...")
@@ -254,5 +279,10 @@ class AudiAuth:
             _LOGGER.info("Token refresh successful!")
             return True
 
+        except RefreshTokenRejected:
+            self._reset_auth_state()
+            raise
+        except TokenRefreshError:
+            raise
         except Exception as e:
-            raise TokenRefreshError(f"Token refresh failed: {e}") from e
+            raise TokenRefreshError("Token refresh failed (network or upstream error)") from e

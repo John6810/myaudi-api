@@ -6,14 +6,15 @@ Outputs vehicle data as JSON to stdout.
 
 import asyncio
 import json
-import sys
 import os
+import sys
 
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
-from audi_connect.connection import create_session, connect_and_get_vehicles
+from audi_connect.connection import connect_and_get_vehicles, create_session
+from audi_connect.exceptions import AudiConnectError, VehicleNotFoundError
 
 
 async def get_vehicle_data() -> dict:
@@ -25,15 +26,24 @@ async def get_vehicle_data() -> dict:
             country=os.getenv("AUDI_COUNTRY", "DE"),
             spin=os.getenv("AUDI_SPIN"),
             api_level=int(os.getenv("AUDI_API_LEVEL", "1")),
+            quiet=True,
         )
 
+        target = os.getenv("AUDI_DEFAULT_VIN", "").strip().upper()
+        if target:
+            vehicles = [car for car in vehicles if car.vin.upper() == target]
+            if len(vehicles) != 1:
+                raise VehicleNotFoundError("Expected one configured vehicle")
         if not vehicles:
             return {}
 
         vehicle = vehicles[0]
-        await vehicle.update()
+        await vehicle.update(trips=False)
+        if not vehicle.status_available:
+            raise AudiConnectError("Vehicle status unavailable")
 
         pos = vehicle.position
+        locked, closed = vehicle.sensor_access
         return {
             "vin": vehicle.vin,
             "model": vehicle.model,
@@ -44,8 +54,8 @@ async def get_vehicle_data() -> dict:
             "plug_state": vehicle.plug_state,
             "latitude": pos.get("latitude") if pos else None,
             "longitude": pos.get("longitude") if pos else None,
-            "doors_locked": not vehicle.any_door_unlocked,
-            "windows_closed": not vehicle.any_window_open,
+            "doors_locked": locked,
+            "windows_closed": closed,
             "climatisation": vehicle.climatisation_state,
         }
 
@@ -54,8 +64,8 @@ def main():
     try:
         data = asyncio.run(get_vehicle_data())
         print(json.dumps(data))
-    except Exception as e:
-        print(json.dumps({"error": str(e)}))
+    except Exception:  # noqa: BLE001 - never include upstream details in sensor output
+        print(json.dumps({"error": "Vehicle data unavailable"}))
         sys.exit(1)
 
 

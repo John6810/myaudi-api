@@ -4,25 +4,34 @@ Audi Connect - Standalone connection script
 Based on https://github.com/audiconnect/audi_connect_ha/
 """
 
-import asyncio
 import argparse
+import asyncio
 import getpass
 import logging
-import sys
 import os
+import sys
 import webbrowser
+from datetime import UTC, datetime
 
+from aiohttp import ClientError
 from dotenv import load_dotenv
 
-from audi_connect.connection import create_session, connect_and_get_vehicles
-from audi_connect.watcher import check_vehicles
+from audi_connect.actions import validate_climate_precision
+from audi_connect.connection import connect_and_get_vehicles, create_session
 from audi_connect.exceptions import (
     AudiConnectError,
     AuthenticationError,
-    SpinRequiredError,
     CountryNotSupportedError,
+    RefreshTokenRejected,
     RequestTimeoutError,
+    SpinRequiredError,
+    TemperaturePrecisionError,
+    TokenRefreshError,
+    VehicleListUnavailable,
+    VehicleNotFoundError,
 )
+from audi_connect.utils import has_coordinates
+from audi_connect.watcher import check_vehicles
 
 load_dotenv()
 
@@ -34,19 +43,25 @@ DEFAULT_VIN = os.getenv("AUDI_DEFAULT_VIN")
 MIN_WATCH_INTERVAL = 15 * 60
 
 
-def _format_error(e: Exception) -> str:
-    """Convert exceptions to user-friendly messages."""
+def _format_error(e: Exception, *, include_details: bool = True) -> str:
+    """Convert exceptions to messages; CLI output must omit upstream details."""
     if isinstance(e, AuthenticationError):
         return "Authentication failed. Check your AUDI_USERNAME and AUDI_PASSWORD."
     if isinstance(e, SpinRequiredError):
         return "This action requires an S-PIN. Set AUDI_SPIN in your .env file."
     if isinstance(e, CountryNotSupportedError):
-        return f"Country not supported: {e}"
+        return "Country not supported. Check AUDI_COUNTRY."
     if isinstance(e, RequestTimeoutError):
-        return "Request timed out. Check your internet connection and try again."
+        return "Request timed out. Check the vehicle state before repeating an action."
+    if isinstance(e, VehicleNotFoundError):
+        return "Select exactly one matching vehicle with --vin or AUDI_DEFAULT_VIN."
+    if isinstance(e, TemperaturePrecisionError):
+        return str(e)
     if isinstance(e, AudiConnectError):
-        return f"Audi Connect error: {e}"
-    return f"Unexpected error: {e}"
+        if include_details:
+            return f"Audi Connect error: {e}"
+        return "Audi Connect error. Check the vehicle state before repeating an action."
+    return "Unexpected error. The operation could not be verified."
 
 
 def _resolve_vin(args) -> str | None:
@@ -56,6 +71,9 @@ def _resolve_vin(args) -> str | None:
 
 def _print_device_verification(info: dict) -> None:
     """Show the one-time device-code approval prompt (EU regions)."""
+    if not sys.stdout.isatty():
+        print("Device approval required. Use the CLI in a secure terminal.", file=sys.stderr)
+        return
     url = info.get("verification_uri_complete") or info.get("verification_uri")
     print("\n" + "=" * 60)
     print("  One-time approval required (myAudi device login)")
@@ -70,27 +88,34 @@ def _print_device_verification(info: dict) -> None:
     print("  you won't need to do this again).\n")
 
 
-async def for_each_vehicle(args, callback):
-    """Helper: connect, filter by VIN, and call callback for each vehicle."""
+async def for_each_vehicle(args, callback, *, single=False):
+    """Resolve the entire selection before dispatching a physical command."""
     async with create_session() as session:
-        auth, vehicles = await connect_and_get_vehicles(
+        _, vehicles = await connect_and_get_vehicles(
             session, args.username, args.password, args.country, args.spin, args.api_level,
             on_verification=_print_device_verification,
         )
         target_vin = _resolve_vin(args)
-        for vehicle in vehicles:
-            if target_vin and vehicle.vin.upper() != target_vin.upper():
-                continue
+        selected = [
+            vehicle for vehicle in vehicles
+            if not target_vin or vehicle.vin.upper() == target_vin.upper()
+        ]
+        if single:
+            if args.vin == "" or not selected:
+                raise VehicleNotFoundError("No matching vehicle. Check --vin or AUDI_DEFAULT_VIN.")
+            if len(selected) != 1:
+                raise VehicleNotFoundError("Select exactly one vehicle with --vin or AUDI_DEFAULT_VIN.")
+        for vehicle in selected:
             await callback(vehicle, args)
 
 
 async def cmd_status(args):
     """Display vehicle status (full or brief)."""
     async def _show_status(vehicle, args):
-        await vehicle.update()
+        await vehicle.update(trips=not args.brief)
 
         if args.brief:
-            brief = vehicle.get_brief()
+            brief = vehicle.get_brief(strict=True)
             print(f"  {brief.get('vehicle', vehicle.vin)}")
             print(f"  Locked:   {brief.get('locked', '?')}")
             print(f"  Position: {brief.get('position', '?')}")
@@ -108,7 +133,7 @@ async def cmd_status(args):
         print(f"  VIN: {vehicle.vin}")
         print(f"{'=' * 60}\n")
 
-        dashboard = vehicle.get_dashboard()
+        dashboard = vehicle.get_dashboard(strict=True)
         max_key_len = max(len(k) for k in dashboard) if dashboard else 0
 
         for key, value in dashboard.items():
@@ -124,11 +149,11 @@ async def cmd_status(args):
 async def cmd_position(args):
     """Display vehicle position."""
     async def _show_position(vehicle, args):
-        await vehicle.update()
+        await vehicle.update(status=False, trips=False)
         pos = vehicle.position
 
         print(f"Vehicle: {vehicle.title} ({vehicle.vin})")
-        if pos and pos.get("latitude"):
+        if has_coordinates(pos):
             lat, lon = pos["latitude"], pos["longitude"]
             print(f"Position: {lat}, {lon}")
             maps_url = f"https://www.google.com/maps?q={lat},{lon}"
@@ -145,78 +170,109 @@ async def cmd_position(args):
     await for_each_vehicle(args, _show_position)
 
 
-async def cmd_lock(args):
-    """Lock the vehicle."""
-    async def _lock(vehicle, args):
-        print(f"Locking {vehicle.title} ({vehicle.vin})...")
-        await vehicle.lock()
-        print("Lock command sent!")
+async def _access_command(args, action):
+    async def send(vehicle, args):
+        print(f"{action.capitalize()}ing vehicle...")
+        previous = vehicle.action_observation(action)[0] if args.confirm else None
+        sent_at = datetime.now(UTC)
+        if action == "lock":
+            await vehicle.lock()
+        else:
+            await vehicle.unlock()
+        print(f"{action.capitalize()} command sent!")
         if args.confirm:
             print("Waiting for confirmation...")
             await asyncio.sleep(5)
-            await vehicle.update()
-            status = vehicle.doors_trunk_status
-            print(f"Vehicle status: {status}")
+            await vehicle.update(position=False, trips=False)
+            status = vehicle.confirmation_status(action, sent_at, previous, datetime.now(UTC))
+            print(f"Confirmation: {status}")
+            if status != "sent_unconfirmed":
+                print(f"Vehicle status: {vehicle.doors_trunk_status}")
 
-    await for_each_vehicle(args, _lock)
+    await for_each_vehicle(args, send, single=True)
+
+
+async def cmd_lock(args):
+    """Lock the vehicle."""
+    await _access_command(args, "lock")
 
 
 async def cmd_unlock(args):
     """Unlock the vehicle."""
-    async def _unlock(vehicle, args):
-        print(f"Unlocking {vehicle.title} ({vehicle.vin})...")
-        await vehicle.unlock()
-        print("Unlock command sent!")
-        if args.confirm:
-            print("Waiting for confirmation...")
-            await asyncio.sleep(5)
-            await vehicle.update()
-            status = vehicle.doors_trunk_status
-            print(f"Vehicle status: {status}")
-
-    await for_each_vehicle(args, _unlock)
+    await _access_command(args, "unlock")
 
 
 async def cmd_climate_start(args):
     """Start climate control."""
+    validate_climate_precision(args.temp, args.api_level)
+
     async def _start(vehicle, args):
         temp = args.temp or 21.0
-        print(f"Starting climate control ({temp}°C) for {vehicle.title}...")
+        print(f"Starting climate control ({temp}°C)...")
         await vehicle.start_climatisation(temp_c=temp)
         print("Climate control command sent!")
 
-    await for_each_vehicle(args, _start)
+    await for_each_vehicle(args, _start, single=True)
 
 
 async def cmd_climate_stop(args):
     """Stop climate control."""
     async def _stop(vehicle, args):
-        print(f"Stopping climate control for {vehicle.title}...")
+        print("Stopping climate control...")
         await vehicle.stop_climatisation()
         print("Climate stop command sent!")
 
-    await for_each_vehicle(args, _stop)
+    await for_each_vehicle(args, _stop, single=True)
 
 
 async def cmd_heater_start(args):
     """Start auxiliary heater."""
     async def _start(vehicle, args):
         duration = args.duration or 30
-        print(f"Starting heater ({duration} min) for {vehicle.title}...")
+        print(f"Starting heater ({duration} min)...")
         await vehicle.start_preheater(duration=duration)
         print("Heater command sent!")
 
-    await for_each_vehicle(args, _start)
+    await for_each_vehicle(args, _start, single=True)
 
 
 async def cmd_heater_stop(args):
     """Stop auxiliary heater."""
     async def _stop(vehicle, args):
-        print(f"Stopping heater for {vehicle.title}...")
+        print("Stopping heater...")
         await vehicle.stop_preheater()
         print("Heater stop command sent!")
 
-    await for_each_vehicle(args, _stop)
+    await for_each_vehicle(args, _stop, single=True)
+
+
+async def _watch_cycle(session, args, auth, vehicles, prev_states, **callbacks):
+    """Refresh before reading telemetry; never diff an unauthenticated cycle."""
+    async def connect(*, use_cache=True):
+        return await connect_and_get_vehicles(
+            session, args.username, args.password, args.country, args.spin, args.api_level,
+            on_verification=_print_device_verification, use_cache=use_cache,
+        )
+
+    try:
+        if auth is None:
+            # Even the first connection may have restored an older session.
+            auth, vehicles = await connect()
+        try:
+            ready = await auth.refresh_for_watch()
+        except RefreshTokenRejected:
+            # The issuer explicitly rejected the grant and AudiAuth cleared it.
+            ready = False
+        if not ready:
+            auth = None  # If reconnection fails, never reuse the rejected session.
+            auth, vehicles = await connect(use_cache=False)
+    # A rejected login must reach the CLI instead of asking for approval again.
+    except (TokenRefreshError, RequestTimeoutError, VehicleListUnavailable, ClientError, OSError):
+        print("[!] Authentication unavailable. Skipping this update.")
+        return auth, vehicles
+
+    await check_vehicles(vehicles, prev_states, target_vin=_resolve_vin(args), **callbacks)
+    return auth, vehicles
 
 
 async def cmd_watch(args):
@@ -235,38 +291,27 @@ async def cmd_watch(args):
     prev_states: dict[str, dict] = {}
 
     async def _on_initial(vehicle, state):
-        from datetime import datetime
         ts = datetime.now().strftime("%H:%M:%S")
-        print(f"[{ts}] {vehicle.title} — Initial state:")
-        for key, val in state.items():
-            if key not in ("vehicle", "maps"):
-                print(f"  {key}: {val}")
+        print(f"[{ts}] Initial vehicle state received.")
 
     async def _on_change(vehicle, changes, state):
-        from datetime import datetime
         ts = datetime.now().strftime("%H:%M:%S")
-        print(f"[{ts}] {vehicle.title} — Changes detected:")
-        for key, diff in changes.items():
-            print(f"  {key}: {diff['old']} -> {diff['new']}")
+        fields = [key for key in ("locked", "position", "range", "battery", "fuel") if key in changes]
+        print(f"[{ts}] Changes detected: {', '.join(fields) or 'vehicle state'}")
         if webhook_url:
             await _send_webhook(webhook_url, vehicle, state, changes)
 
     async def _on_error(vehicle, exc):
-        print(f"[!] Update failed for {vehicle.vin}: {exc}")
+        print("[!] Vehicle update failed.")
 
     async with create_session() as session:
-        auth, vehicles = await connect_and_get_vehicles(
-            session, args.username, args.password, args.country, args.spin, args.api_level
-        )
-        target_vin = _resolve_vin(args)
-
+        auth, vehicles = None, []
         while True:
-            await check_vehicles(
-                vehicles, prev_states,
+            auth, vehicles = await _watch_cycle(
+                session, args, auth, vehicles, prev_states,
                 on_change=_on_change,
                 on_initial=_on_initial,
                 on_error=_on_error,
-                target_vin=target_vin,
             )
             await asyncio.sleep(interval)
 
@@ -276,10 +321,11 @@ async def _send_webhook(url: str, vehicle, state: dict, changes: dict) -> None:
 
     Signs with HMAC-SHA256 over the raw body when AUDI_WEBHOOK_SECRET is set.
     """
-    import aiohttp
     import hashlib
     import hmac
     import json
+
+    import aiohttp
     payload = {
         "event": "state_change",
         "vin": vehicle.vin,
@@ -294,17 +340,16 @@ async def _send_webhook(url: str, vehicle, state: dict, changes: dict) -> None:
         sig = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
         headers["X-Audi-Signature"] = f"sha256={sig}"
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                url, data=body, headers=headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status < 300:
-                    print(f"  [webhook] Sent to {url} (HTTP {resp.status})")
-                else:
-                    print(f"  [webhook] Failed: HTTP {resp.status}")
-    except Exception as e:
-        print(f"  [webhook] Error: {e}")
+        async with aiohttp.ClientSession() as session, session.post(
+            url, data=body, headers=headers, allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            if resp.status < 300:
+                print(f"  [webhook] Sent (HTTP {resp.status})")
+            else:
+                print(f"  [webhook] Failed: HTTP {resp.status}")
+    except Exception:
+        print("  [webhook] Delivery failed.")
 
 
 def cmd_setup(args):
@@ -465,10 +510,7 @@ Environment variables (or .env file):
         except KeyboardInterrupt:
             print("\nStopped.")
         except Exception as e:
-            print(f"\n{_format_error(e)}")
-            if args.verbose:
-                import traceback
-                traceback.print_exc()
+            print(f"\n{_format_error(e, include_details=False)}")
             sys.exit(1)
     else:
         parser.print_help()
