@@ -55,7 +55,7 @@ The filter is also installed in `main.py` for symmetry with the CLI, where the r
 | `_QMAUTH_PATTERN` | `v1:<hex>:<hex>{8,}` (the X-QMAuth header value) | `v1:<hex>:***` |
 | `_EMAIL_PATTERN` | `<chars1-3><rest>@<domain>` | `<chars1-3>***@<domain>` (keeps the first 1–3 characters and the domain — enough to recognise an account, not enough to disclose the full address) |
 
-VINs are **not** redacted by this filter. They are not secrets, but treat the last 4 chars convention used in `vehicle.update()` log lines (`%s (%s)`, `self.title or self.vin, self.vin[-4:]`) as the project default.
+Vehicle identifiers, names, locations, raw errors and webhook URLs are omitted from routine diagnostics. Uvicorn access logs omit client addresses and request targets. CLI status and position still show explicitly requested data. Keep the one-time EU approval prompt private. Webhooks still contain vehicle data: configure the final trusted URL directly; 3xx redirects are never followed, signed or unsigned.
 
 `aiohttp.client`, `aiohttp.internal`, `aiohttp.web`, `aiohttp.access` loggers are pinned to WARNING regardless of the root level (PR #24) — defence in depth so a future debug-mode change upstream cannot accidentally leak request bodies.
 

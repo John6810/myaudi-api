@@ -73,7 +73,7 @@ class AudiVehicle:
 
     async def update(self) -> None:
         """Fetch all vehicle data from the API in parallel."""
-        _LOGGER.info("Updating data for %s (%s)...", self.title or self.vin, self.vin[-4:])
+        _LOGGER.info("Updating vehicle data...")
 
         results = await asyncio.gather(
             self._fetch_vehicle_data(),
@@ -84,7 +84,7 @@ class AudiVehicle:
         )
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                _LOGGER.error("Fetch task %d failed: %s", i, result)
+                _LOGGER.error("Fetch task %d failed: %s", i, type(result).__name__)
 
     async def _fetch_vehicle_data(self) -> None:
         self.status_available = False
@@ -95,14 +95,14 @@ class AudiVehicle:
                 self._vehicle_data = parsed
                 self.status_available = True
         except Exception as e:
-            _LOGGER.error("Failed to get vehicle data: %s", e)
+            _LOGGER.error("Failed to get vehicle data: %s", type(e).__name__)
 
     async def _fetch_position(self) -> None:
         try:
             self._position = await self._auth.get_stored_position(self.vin)
             self._position_failed = False
         except Exception as e:
-            _LOGGER.debug("Failed to get position (may be moving): %s", e)
+            _LOGGER.debug("Failed to get position (may be moving): %s", type(e).__name__)
             self._position = None
             self._position_failed = True
 
@@ -117,7 +117,7 @@ class AudiVehicle:
                 else:
                     self._trip_longterm = TripDataResponse(td_sorted[0])
         except Exception as e:
-            _LOGGER.debug("Failed to get %s trip data: %s", kind, e)
+            _LOGGER.debug("Failed to get %s trip data: %s", kind, type(e).__name__)
 
     def _get_field(self, name: str) -> Optional[object]:
         return self._vehicle_data.get_field(name) if self._vehicle_data else None

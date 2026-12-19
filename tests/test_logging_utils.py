@@ -83,3 +83,34 @@ class TestRedactingFilter:
         # Each arg should have been redacted independently in place.
         assert record.args[0] == "Bearer ***"
         assert record.args[1] == '{"access_token":"***"}'
+
+    def test_formatted_exception_and_nested_payload(self):
+        try:
+            raise RuntimeError("https://example.invalid/private-marker")
+        except RuntimeError as exc:
+            record = logging.LogRecord(
+                "test", logging.ERROR, "", 0, "HTTP %d: %s (%s)",
+                (503, {"data": [{"spin": "pin-marker", "position": [123.456, 789.123],
+                                 "vin": "car-marker", "device_code": "code-marker"}]}, exc),
+                (type(exc), exc, exc.__traceback__),
+            )
+            logging.Formatter().format(record)  # previous handler cached exc_text
+            RedactingFilter().filter(record)
+            output = logging.Formatter().format(record)
+            assert "503" in output and "RuntimeError" in output
+            assert "marker" not in output and "123.456" not in output
+
+    def test_access_log_preserves_uvicorn_format(self):
+        record = logging.LogRecord(
+            "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+            ("client-marker", "POST", "/car-marker/lock?key=query-marker", "1.1", 200), None,
+        )
+        RedactingFilter().filter(record)
+        assert len(record.args) == 5
+        assert "marker" not in record.getMessage()
+        assert "POST" in record.getMessage() and "200" in record.getMessage()
+
+    def test_split_secret_header(self):
+        record = logging.LogRecord("test", 20, "", 0, "X-API-Key: %s", ("key-marker",), None)
+        RedactingFilter().filter(record)
+        assert "key-marker" not in record.getMessage()

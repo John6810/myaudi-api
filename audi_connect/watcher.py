@@ -56,7 +56,7 @@ async def check_vehicles(
             if refresh:
                 await vehicle.update()
         except Exception as e:
-            _LOGGER.error("Update failed for %s: %s", vehicle.vin, e)
+            _LOGGER.error("Update failed: %s", type(e).__name__)
             if on_error:
                 await on_error(vehicle, e)
             continue

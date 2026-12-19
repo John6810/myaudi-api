@@ -147,7 +147,7 @@ class AudiAuth:
             _LOGGER.info("Restored tokens from cache (age: %ds)", self._restored_age_sec)
             return True
         except (KeyError, TypeError) as e:
-            _LOGGER.debug("Failed to restore cached tokens: %s", e)
+            _LOGGER.debug("Failed to restore cached tokens: %s", type(e).__name__)
             self._token_store.clear()
             return False
 

@@ -25,6 +25,15 @@ _EMAIL_PATTERN = re.compile(
 )
 
 
+_PRIVATE = re.compile(
+    r"""(?i)(['"]?(?:vin|position|latitude|longitude|title|device_code|spin|password|"""
+    r"""access_token|refresh_token|id_token|securityToken|securityPinHash|hmac|"""
+    r"""client_secret|code_verifier|X-API-Key|X-Audi-Signature)['"]?\s*[:=]\s*)"""
+    r"""(?:\[[^\]]*\]|\([^)]*\)|"[^"]*"|'[^']*'|[^\s,}]+)"""
+)
+_VIN = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.I)
+
+
 def redact(value: Any) -> Any:
     """Redact sensitive substrings in a value's string form.
     Non-strings are returned untouched."""
@@ -34,25 +43,47 @@ def redact(value: Any) -> Any:
     s = _BEARER_PATTERN.sub(r'\1***', s)
     s = _QMAUTH_PATTERN.sub(r'\1***', s)
     s = _EMAIL_PATTERN.sub(r'\1***\2', s)
-    return s
+    return _VIN.sub("***", s)
 
 
 class RedactingFilter(logging.Filter):
     """Logging filter that redacts secrets from message and args.
 
-    Mutates the LogRecord in place. Always returns True (never drops
-    records — emit unredacted is preferable to swallowing on error).
+    Keep the positional arguments required by Uvicorn's access formatter.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            if isinstance(record.msg, str):
-                record.msg = redact(record.msg)
+            if record.name == "uvicorn.access" and len(record.args) == 5:
+                _, method, _, version, status = record.args
+                record.args = ("***", method, "***", version, status)
+                return True
+            record.msg = redact(record.msg)
+            if record.exc_info:
+                record.exc_text = record.exc_info[0].__name__
+                record.exc_info = None
+
+            def safe(arg):
+                if isinstance(arg, dict):
+                    return {k: "***" if _PRIVATE.fullmatch(f"{k}: value") else safe(v)
+                            for k, v in arg.items()}
+                if isinstance(arg, (list, tuple)):
+                    return type(arg)(safe(v) for v in arg)
+                return type(arg).__name__ if isinstance(arg, BaseException) else redact(arg)
+
             if record.args:
                 if isinstance(record.args, dict):
-                    record.args = {k: redact(v) for k, v in record.args.items()}
+                    record.args = safe(record.args)
                 else:
-                    record.args = tuple(redact(a) for a in record.args)
+                    record.args = tuple(safe(a) for a in record.args)
+            rendered = record.getMessage()
+            clean = _PRIVATE.sub(
+                lambda m: m[0] if m[0].endswith('"***"') else m[1] + "***",
+                redact(rendered),
+            )
+            if clean != rendered:
+                record.msg, record.args = clean, ()
         except Exception:
-            pass
+            record.msg, record.args = "[redacted]", ()
+            record.exc_info = record.exc_text = None
         return True

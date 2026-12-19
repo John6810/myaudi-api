@@ -46,6 +46,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import os
 import secrets
 import ssl
@@ -141,7 +142,8 @@ class RequestIdFilter(logging.Filter):
     """Stamp record.request_id from the contextvar so the format string can render it."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = request_id_ctx.get()
+        rid = request_id_ctx.get()
+        record.request_id = rid if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rid) and len(rid) != 17 else "-"
         return True
 
 
@@ -149,6 +151,8 @@ for _h in logging.getLogger().handlers:
     _h.addFilter(RequestIdFilter())
 
 from audi_connect.logging_utils import RedactingFilter
+logging.getLogger("uvicorn.access").addFilter(RedactingFilter())
+logging.getLogger("uvicorn.error").addFilter(RedactingFilter())
 for _h in logging.getLogger().handlers:
     _h.addFilter(RedactingFilter())
 
@@ -264,7 +268,7 @@ class AudiClient:
 
     async def login(self) -> bool:
         """Full authentication flow."""
-        log.info("Connecting to Audi Connect (%s)...", AUDI_USERNAME)
+        log.info("Connecting to Audi Connect...")
         t0 = time.time()
         try:
             if self._session is None:
@@ -300,7 +304,7 @@ class AudiClient:
             return True
 
         except Exception as e:
-            log.error("Authentication failed: %s", e)
+            log.error("Authentication failed: %s", type(e).__name__)
             self.authenticated = False
             audi_auth_refresh_total.labels(result="failure").inc()
             return False
@@ -463,13 +467,13 @@ async def _send_webhook(payload: dict) -> None:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                WEBHOOK_URL, data=body, headers=headers,
+                WEBHOOK_URL, data=body, headers=headers, allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status >= 300:
                     log.warning("Webhook returned HTTP %d", resp.status)
     except Exception as e:
-        log.warning("Webhook failed: %s", e)
+        log.warning("Webhook failed: %s", type(e).__name__)
 
 
 async def _poll_vehicles(prev_states, on_change):
@@ -484,10 +488,10 @@ async def _poll_vehicles(prev_states, on_change):
 async def _background_watcher() -> None:
     """Background task that polls vehicle data and sends webhooks on state changes."""
     prev_states: dict[str, dict] = {}
-    log.info("Background watcher started (interval: %ds, webhook: %s)", WATCH_INTERVAL, WEBHOOK_URL or "none")
+    log.info("Background watcher started (interval: %ds, webhook: %s)", WATCH_INTERVAL, bool(WEBHOOK_URL))
 
     async def _on_change(vehicle, changes, state):
-        log.info("State change for %s: %s", vehicle.vin, changes)
+        log.info("State change: %s", sorted(changes))
         await _send_webhook({
             "event": "state_change",
             "vin": vehicle.vin,
@@ -498,7 +502,7 @@ async def _background_watcher() -> None:
         })
 
     async def _on_goodnight_alert(vehicle, alerts, checks):
-        log.warning("Goodnight alert for %s: %s", vehicle.vin, alerts)
+        log.warning("Goodnight alert (%d items)", len(alerts))
         await _send_webhook({
             "event": "goodnight_check",
             "vin": vehicle.vin,
@@ -526,9 +530,9 @@ async def _background_watcher() -> None:
                     try:
                         await _goodnight_check(fresh, _on_goodnight_alert)
                     except Exception as e:
-                        log.error("Goodnight check failed: %s", e)
+                        log.error("Goodnight check failed: %s", type(e).__name__)
         except Exception as e:
-            log.error("Watcher error: %s", e)
+            log.error("Watcher error: %s", type(e).__name__)
 
 
 @asynccontextmanager

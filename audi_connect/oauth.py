@@ -317,7 +317,7 @@ class AudiOAuth:
         )
         bearer_token_json = json.loads(bearer_token_rsptxt)
         if "access_token" not in bearer_token_json:
-            _LOGGER.error("Token exchange failed, response: %s", bearer_token_rsptxt)
+            _LOGGER.error("Token exchange failed")
             raise AuthenticationError(
                 f"IDK token exchange did not return an access_token: {bearer_token_rsptxt[:500]}"
             )
@@ -361,7 +361,7 @@ class AudiOAuth:
         )
         device_init = json.loads(device_rsptxt)
         if "device_code" not in device_init:
-            _LOGGER.error("Device authorization failed, response: %s", device_rsptxt)
+            _LOGGER.error("Device authorization failed")
             raise AuthenticationError(
                 f"Device authorization did not return a device_code: {device_rsptxt[:500]}"
             )
@@ -435,7 +435,7 @@ class AudiOAuth:
                 _LOGGER.debug("Device authorization approved.")
                 return poll
             error = poll.get("error")
-            _LOGGER.debug("Device poll status: %s", error or poll)
+            _LOGGER.debug("Device authorization pending")
             if error == "authorization_pending":
                 continue
             if error == "slow_down":

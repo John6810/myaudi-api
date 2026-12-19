@@ -36,19 +36,23 @@ DEFAULT_VIN = os.getenv("AUDI_DEFAULT_VIN")
 MIN_WATCH_INTERVAL = 15 * 60
 
 
-def _format_error(e: Exception) -> str:
-    """Convert exceptions to user-friendly messages."""
+def _format_error(e: Exception, *, include_details: bool = True) -> str:
+    """Convert exceptions to messages; CLI output must omit upstream details."""
     if isinstance(e, AuthenticationError):
         return "Authentication failed. Check your AUDI_USERNAME and AUDI_PASSWORD."
     if isinstance(e, SpinRequiredError):
         return "This action requires an S-PIN. Set AUDI_SPIN in your .env file."
     if isinstance(e, CountryNotSupportedError):
-        return f"Country not supported: {e}"
+        return "Country not supported. Check AUDI_COUNTRY."
     if isinstance(e, RequestTimeoutError):
-        return "Request timed out. Check your internet connection and try again."
+        return "Request timed out. Check the vehicle state before repeating an action."
+    if isinstance(e, VehicleNotFoundError):
+        return "Select exactly one matching vehicle with --vin or AUDI_DEFAULT_VIN."
     if isinstance(e, AudiConnectError):
-        return f"Audi Connect error: {e}"
-    return f"Unexpected error: {e}"
+        if include_details:
+            return f"Audi Connect error: {e}"
+        return "Audi Connect error. Check the vehicle state before repeating an action."
+    return "Unexpected error. The operation could not be verified."
 
 
 def _resolve_vin(args) -> str | None:
@@ -88,7 +92,7 @@ async def for_each_vehicle(args, callback, *, single=False):
             if args.vin == "" or not selected:
                 raise VehicleNotFoundError("No matching vehicle. Check --vin or AUDI_DEFAULT_VIN.")
             if len(selected) != 1:
-                raise AudiConnectError("Select exactly one vehicle with --vin or AUDI_DEFAULT_VIN.")
+                raise VehicleNotFoundError("Select exactly one vehicle with --vin or AUDI_DEFAULT_VIN.")
         for vehicle in selected:
             await callback(vehicle, args)
 
@@ -156,7 +160,7 @@ async def cmd_position(args):
 
 async def _access_command(args, action):
     async def send(vehicle, args):
-        print(f"{action.capitalize()}ing {vehicle.title} ({vehicle.vin})...")
+        print(f"{action.capitalize()}ing vehicle...")
         previous = vehicle.action_observation(action)[0] if args.confirm else None
         sent_at = datetime.now(UTC)
         if action == "lock":
@@ -190,7 +194,7 @@ async def cmd_climate_start(args):
     """Start climate control."""
     async def _start(vehicle, args):
         temp = args.temp or 21.0
-        print(f"Starting climate control ({temp}°C) for {vehicle.title}...")
+        print(f"Starting climate control ({temp}°C)...")
         await vehicle.start_climatisation(temp_c=temp)
         print("Climate control command sent!")
 
@@ -200,7 +204,7 @@ async def cmd_climate_start(args):
 async def cmd_climate_stop(args):
     """Stop climate control."""
     async def _stop(vehicle, args):
-        print(f"Stopping climate control for {vehicle.title}...")
+        print("Stopping climate control...")
         await vehicle.stop_climatisation()
         print("Climate stop command sent!")
 
@@ -211,7 +215,7 @@ async def cmd_heater_start(args):
     """Start auxiliary heater."""
     async def _start(vehicle, args):
         duration = args.duration or 30
-        print(f"Starting heater ({duration} min) for {vehicle.title}...")
+        print(f"Starting heater ({duration} min)...")
         await vehicle.start_preheater(duration=duration)
         print("Heater command sent!")
 
@@ -221,7 +225,7 @@ async def cmd_heater_start(args):
 async def cmd_heater_stop(args):
     """Stop auxiliary heater."""
     async def _stop(vehicle, args):
-        print(f"Stopping heater for {vehicle.title}...")
+        print("Stopping heater...")
         await vehicle.stop_preheater()
         print("Heater stop command sent!")
 
@@ -244,28 +248,23 @@ async def cmd_watch(args):
     prev_states: dict[str, dict] = {}
 
     async def _on_initial(vehicle, state):
-        from datetime import datetime
         ts = datetime.now().strftime("%H:%M:%S")
-        print(f"[{ts}] {vehicle.title} — Initial state:")
-        for key, val in state.items():
-            if key not in ("vehicle", "maps"):
-                print(f"  {key}: {val}")
+        print(f"[{ts}] Initial vehicle state received.")
 
     async def _on_change(vehicle, changes, state):
-        from datetime import datetime
         ts = datetime.now().strftime("%H:%M:%S")
-        print(f"[{ts}] {vehicle.title} — Changes detected:")
-        for key, diff in changes.items():
-            print(f"  {key}: {diff['old']} -> {diff['new']}")
+        fields = [key for key in ("locked", "position", "range", "battery", "fuel") if key in changes]
+        print(f"[{ts}] Changes detected: {', '.join(fields) or 'vehicle state'}")
         if webhook_url:
             await _send_webhook(webhook_url, vehicle, state, changes)
 
     async def _on_error(vehicle, exc):
-        print(f"[!] Update failed for {vehicle.vin}: {exc}")
+        print("[!] Vehicle update failed.")
 
     async with create_session() as session:
         auth, vehicles = await connect_and_get_vehicles(
-            session, args.username, args.password, args.country, args.spin, args.api_level
+            session, args.username, args.password, args.country, args.spin, args.api_level,
+            on_verification=_print_device_verification,
         )
         target_vin = _resolve_vin(args)
 
@@ -305,15 +304,15 @@ async def _send_webhook(url: str, vehicle, state: dict, changes: dict) -> None:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url, data=body, headers=headers,
+                url, data=body, headers=headers, allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status < 300:
-                    print(f"  [webhook] Sent to {url} (HTTP {resp.status})")
+                    print(f"  [webhook] Sent (HTTP {resp.status})")
                 else:
                     print(f"  [webhook] Failed: HTTP {resp.status}")
-    except Exception as e:
-        print(f"  [webhook] Error: {e}")
+    except Exception:
+        print("  [webhook] Delivery failed.")
 
 
 def cmd_setup(args):
@@ -474,10 +473,7 @@ Environment variables (or .env file):
         except KeyboardInterrupt:
             print("\nStopped.")
         except Exception as e:
-            print(f"\n{_format_error(e)}")
-            if args.verbose:
-                import traceback
-                traceback.print_exc()
+            print(f"\n{_format_error(e, include_details=False)}")
             sys.exit(1)
     else:
         parser.print_help()
