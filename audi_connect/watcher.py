@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 
+from .exceptions import AudiConnectError
 from .vehicle import AudiVehicle
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,6 +55,8 @@ async def check_vehicles(
         try:
             if refresh:
                 await vehicle.update(trips=False)
+                if not vehicle.status_available:
+                    raise AudiConnectError("Vehicle status unavailable")
         except Exception as e:
             _LOGGER.error("Update failed: %s", type(e).__name__)
             if on_error:

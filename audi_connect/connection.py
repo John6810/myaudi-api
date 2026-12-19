@@ -27,18 +27,21 @@ async def connect_and_get_vehicles(
     on_verification=None,
     *,
     quiet: bool = False,
+    use_cache: bool = True,
 ) -> tuple[AudiAuth, list[AudiVehicle]]:
     """Authenticate to Audi Connect and return (auth, vehicles).
 
     `on_verification` is forwarded to the device-code flow (EU regions) to render
     the one-time approval prompt; ignored for the password flow.
+    Set ``use_cache=False`` to replace an unrefreshable session without
+    deleting its persisted state before the new login succeeds.
     """
     api = AudiAPI(session)
     auth = AudiAuth(api, country=country, spin=spin, api_level=api_level)
 
     if not quiet:
         print("Connecting to Audi Connect...")
-    vehicle_list = await auth.login(username, password, on_verification=on_verification)
+    vehicle_list = await auth.login(username, password, on_verification=on_verification, use_cache=use_cache)
     if not quiet:
         print("Connected!\n")
         print(f"{len(vehicle_list)} vehicle(s) found\n")

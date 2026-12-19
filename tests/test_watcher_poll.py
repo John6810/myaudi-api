@@ -38,3 +38,25 @@ async def test_one_refresh_per_poll(monkeypatch, rest):
     auth.get_stored_position.assert_awaited_once()
     # Only the concurrent full read needs trips.
     assert auth.get_tripdata.await_count == (2 if rest else 0)
+
+
+@pytest.mark.asyncio
+async def test_failed_status_cycle_keeps_last_reliable_state():
+    auth = AsyncMock()
+    auth.get_stored_vehicle_data.return_value = {"fuelStatus": {"rangeStatus": {"value": {
+        "totalRange_km": 50, "carCapturedTimestamp": "now",
+    }}}}
+    auth.get_stored_position.return_value = None
+    car = AudiVehicle(auth, {"vin": "demo"})
+    before = {"locked": "Closed", "range": "100 km"}
+    states = {car.vin: before}
+    changed, error = AsyncMock(), AsyncMock()
+    auth.get_stored_vehicle_data.side_effect = TimeoutError()
+    await check_vehicles([car], states, on_change=changed, on_error=error)
+    changed.assert_not_awaited()
+    error.assert_awaited_once()
+    assert states[car.vin] is before
+    auth.get_stored_vehicle_data.side_effect = None
+    await check_vehicles([car], states, on_change=changed, on_error=error)
+    changed.assert_awaited_once()
+    assert changed.await_args.args[1]["range"] == {"old": "100 km", "new": "50 km"}

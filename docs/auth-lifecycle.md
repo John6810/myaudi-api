@@ -46,3 +46,7 @@ stateDiagram-v2
 - On first European sign-in, use the [device authorization prompt](oauth-flow.md#device-authorization-europe). Restrict access to server logs and the writable home directory. A replacement container without persistent storage may require new approval.
 - The token store replaces the previous snapshot atomically after writing a private temporary file in the same directory. This does not coordinate concurrent writers; keep a single replica.
 - Monitor `audi_auth_refresh_total{result}` for refresh and login failures. The count depends on activity. Repeated transient failures do not justify clearing the cache.
+
+## Long-running CLI surveillance
+
+Before each poll the CLI checks the restored session age plus monotonic elapsed time. It refreshes after 45 minutes or earlier if a telemetry token is within five minutes of expiry. A transient failure skips the poll and preserves the last reliable state until the next regular interval. An explicit rejection or a missing renewal grant triggers fresh login and fleet reconstruction. A failed status read never replaces the comparison baseline.

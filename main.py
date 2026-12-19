@@ -13,6 +13,7 @@ import sys
 import webbrowser
 from datetime import UTC, datetime
 
+from aiohttp import ClientError
 from dotenv import load_dotenv
 
 from audi_connect.actions import validate_climate_precision
@@ -21,9 +22,11 @@ from audi_connect.exceptions import (
     AudiConnectError,
     AuthenticationError,
     CountryNotSupportedError,
+    RefreshTokenRejected,
     RequestTimeoutError,
     SpinRequiredError,
     TemperaturePrecisionError,
+    TokenRefreshError,
     VehicleNotFoundError,
 )
 from audi_connect.utils import has_coordinates
@@ -239,6 +242,34 @@ async def cmd_heater_stop(args):
     await for_each_vehicle(args, _stop, single=True)
 
 
+async def _watch_cycle(session, args, auth, vehicles, prev_states, **callbacks):
+    """Refresh before reading telemetry; never diff an unauthenticated cycle."""
+    async def connect(*, use_cache=True):
+        return await connect_and_get_vehicles(
+            session, args.username, args.password, args.country, args.spin, args.api_level,
+            on_verification=_print_device_verification, use_cache=use_cache,
+        )
+
+    try:
+        if auth is None:
+            # Even the first connection may have restored an older session.
+            auth, vehicles = await connect()
+        try:
+            ready = await auth.refresh_for_watch()
+        except RefreshTokenRejected:
+            # The issuer explicitly rejected the grant and AudiAuth cleared it.
+            ready = False
+        if not ready:
+            auth = None  # If reconnection fails, never reuse the rejected session.
+            auth, vehicles = await connect(use_cache=False)
+    except (TokenRefreshError, RequestTimeoutError, AuthenticationError, ClientError, OSError):
+        print("[!] Authentication unavailable. Skipping this update.")
+        return auth, vehicles
+
+    await check_vehicles(vehicles, prev_states, target_vin=_resolve_vin(args), **callbacks)
+    return auth, vehicles
+
+
 async def cmd_watch(args):
     """Watch vehicle status and print changes."""
     interval = args.interval
@@ -269,19 +300,13 @@ async def cmd_watch(args):
         print("[!] Vehicle update failed.")
 
     async with create_session() as session:
-        _, vehicles = await connect_and_get_vehicles(
-            session, args.username, args.password, args.country, args.spin, args.api_level,
-            on_verification=_print_device_verification,
-        )
-        target_vin = _resolve_vin(args)
-
+        auth, vehicles = None, []
         while True:
-            await check_vehicles(
-                vehicles, prev_states,
+            auth, vehicles = await _watch_cycle(
+                session, args, auth, vehicles, prev_states,
                 on_change=_on_change,
                 on_initial=_on_initial,
                 on_error=_on_error,
-                target_vin=target_vin,
             )
             await asyncio.sleep(interval)
 
