@@ -293,3 +293,59 @@ async def test_failed_trip_does_not_republish_old_trip(fleet):
     await client.update_vehicles(vehicles=[car])
     assert car.trip_shortterm.mileage == 11
     assert reads(car) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_interrupted_trip_upgrade_preserves_brief(fleet, monkeypatch, cancel):
+    client, car, _, clock = fleet
+    await client.update_vehicles(vehicles=[car], brief=True)
+    original = car.update
+    broken = AsyncMock(side_effect=asyncio.CancelledError() if cancel else RuntimeError())
+    monkeypatch.setattr(car, "update", broken)
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await client.update_vehicles(vehicles=[car])
+    else:
+        assert await client.update_vehicles(vehicles=[car]) == {car}
+        assert await client.update_vehicles(vehicles=[car]) == {car}
+    assert not await client.update_vehicles(vehicles=[car], brief=True)
+    broken.assert_awaited_once()
+    monkeypatch.setattr(car, "update", original)
+    clock.return_value += server.MIN_WATCH_INTERVAL
+    assert not await client.update_vehicles(vehicles=[car])
+    assert reads(car) == 1
+    assert car._auth.get_tripdata.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalidate", [True, False])
+async def test_brief_during_trip_upgrade(fleet, monkeypatch, invalidate):
+    client, car, _, _ = fleet
+    await client.update_vehicles(vehicles=[car], brief=True)
+    started, release = asyncio.Event(), asyncio.Event()
+    original = car.update
+
+    async def delayed(**domains):
+        started.set()
+        await release.wait()
+        if invalidate:
+            raise RuntimeError("interrupted")
+        await original(**domains)
+
+    monkeypatch.setattr(car, "update", delayed)
+    upgrade = asyncio.create_task(client.update_vehicles(vehicles=[car]))
+    try:
+        async with asyncio.timeout(2):
+            await started.wait()
+            assert not await client.update_vehicles(vehicles=[car], brief=True)
+            assert not upgrade.done()
+            if invalidate:
+                client.invalidate_cache(car)
+    finally:
+        release.set()
+        failed = await upgrade
+    assert failed == ({car} if invalidate else set())
+    monkeypatch.setattr(car, "update", original)
+    assert not await client.update_vehicles(vehicles=[car], brief=True)
+    assert reads(car) == car._auth.get_stored_position.await_count == 1 + int(invalidate)

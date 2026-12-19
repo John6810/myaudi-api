@@ -31,7 +31,7 @@ Suivi des avertissements de test : le mock de résolution régionale respecte le
 
 ## P2 — Améliorations
 
-- [x] **P2.1 — Lectures sélectives.** Compter les appels selon le besoin : position seule, résumé sans trajets, statut complet ; limiter les refus répétés par véhicule. Lectures à froid : GPS 1, résumé 2, tableau complet 4. Refus 403 limité par véhicule et type pendant 24 h. 544 tests validés avec `-W error`.
+- [x] **P2.1 — Lectures sélectives.** Compter les appels selon le besoin : position seule, résumé sans trajets, statut complet ; limiter les refus répétés par véhicule. Lectures à froid : GPS 1, résumé 2, tableau complet 4. Refus 403 limité par véhicule et type pendant 24 h. 544 tests validés avec `-W error`. Après revue finale, une panne ou annulation des trajets préserve le résumé ; le test concurrent couvre aussi l’invalidation pendant la panne (605 tests).
 - [x] **P2.2 — Persistance atomique.** Dans un répertoire temporaire, vérifier les permissions initiales et la survie du cache précédent après échec. Fichier temporaire privé voisin, synchronisation et remplacement atomique ; contrôle du mode POSIX prévu sous Linux. 548 tests validés avec `-W error`.
 - [x] **P2.3 — Expiration OAuth.** Aucun appel après expiration pendant l’attente, même après slow_down. Échéance monotone avant notification, attente bornée et interrogation sans rejeu. 555 tests validés avec `-W error`.
 - [x] **P2.4 — Température décimale.** Tester 21,5 °C sur les deux formats : transmettre la précision supportée ou refuser explicitement. CARIAD conserve les décimales ; MBB rejette une précision supérieure au dixième avant envoi. 565 tests validés avec `-W error`.

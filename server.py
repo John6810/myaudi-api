@@ -53,7 +53,7 @@ import ssl
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -210,6 +210,7 @@ audi_backend_request_duration_seconds = Histogram(
 class _Read:
     updated: float | None
     next_read: float
+    unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -335,7 +336,9 @@ class AudiClient:
     ) -> set[AudiVehicle]:
         """Coalesce concurrent reads independently for each requested domain."""
         targets = self.vehicles if vehicles is None else vehicles
-        domains = ("position",) if position_only else ("status", "position") if brief else ("status", "position", "trips")
+        domains = ("position",) if position_only else ("status", "position")
+        if not position_only and not brief:
+            domains += ("trips",)
         before = {v: self._cache.get(v, _CacheEntry()) for v in targets}
 
         def due(vehicle, entry, domain):
@@ -348,8 +351,8 @@ class AudiClient:
             failed = set()
             for vehicle in targets:
                 entry = self._cache.get(vehicle)
-                if not entry or not entry.position or (
-                    not position_only and (not entry.status or entry.status.updated is None)
+                if not entry or any(
+                    (read := getattr(entry, key)) is None or read.unavailable for key in domains
                 ):
                     failed.add(vehicle)
             return failed
@@ -369,20 +372,24 @@ class AudiClient:
                 if not needed:
                     continue
                 fetched = True
-                pending = _CacheEntry()
+                # Only domains being mutated become unavailable during a refresh.
+                pending = replace(entry, **dict.fromkeys(needed))
                 self._cache[vehicle] = pending
                 try:
                     await vehicle.update(status="status" in needed, position="position" in needed,
                                          trips="trips" in needed)
                 except Exception as exc:
                     log.error("Vehicle update failed: %s", type(exc).__name__)
+                    if self._cache.get(vehicle) is pending:
+                        outage = _Read(None, monotonic() + MIN_WATCH_INTERVAL, unavailable=True)
+                        self._cache[vehicle] = replace(entry, **dict.fromkeys(needed, outage))
                     continue
                 if self._cache.get(vehicle) is not pending:
                     continue
                 now = monotonic()
                 fresh = _Read(now, now + DATA_CACHE_TTL)
                 failed = _Read(None, now + MIN_WATCH_INTERVAL)
-                status = fresh if vehicle.status_available else failed
+                status = fresh if vehicle.status_available else replace(failed, unavailable=True)
                 position = fresh if vehicle.position is not None or vehicle.is_moving else failed
                 trips = failed if vehicle.trip_read_failed else fresh
                 self._cache[vehicle] = _CacheEntry(
