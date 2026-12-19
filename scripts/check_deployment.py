@@ -29,12 +29,19 @@ def private_token_volume(pod: dict, app: dict) -> bool:
     return True
 
 
+def image_name(reference: str) -> str:
+    """Compare image names across mirrors, ignoring registry ports, tags and digests."""
+    return reference.partition("@")[0].rsplit("/", 1)[-1].partition(":")[0].lower()
+
+
 def check_runtime(pod: dict, expected_image: str) -> bool:
-    # The tested image defaults to uid 1000 and HOME=/data.
-    repository = expected_image.split("@")[0].rsplit(":", 1)[0]
+    # A second API can log in even without a token mount. This includes native sidecars.
+    app_images = {image_name(expected_image), "myaudi-api", "myaudi-p19"}
+    if any(image_name(c.get("image", "")) in app_images for c in pod.get("initContainers", [])):
+        return False
     matches = [
         item for item in pod.get("containers", [])
-        if item.get("image", "").split("@")[0].rsplit(":", 1)[0] == repository
+        if image_name(item.get("image", "")) in app_images
     ]
     if len(matches) != 1 or matches[0]["image"] != expected_image:
         return False

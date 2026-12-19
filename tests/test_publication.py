@@ -302,6 +302,36 @@ def test_unsafe_promotion_does_not_write(tmp_path, risk):
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("restartable", [False, True])
+@pytest.mark.parametrize("reference", [
+    "ghcr.io/john6810/myaudi-api",
+    "ghcr.io/john6810/myaudi-api:other",
+    "ghcr.io/john6810/myaudi-api@sha256:" + "a" * 64,
+    "ghcr.io/john6810/myaudi-api:other@sha256:" + "a" * 64,
+    "mirror.example:5000/team/myaudi-api:other",
+    "localhost/myaudi-p19:fixture",
+])
+def test_no_myaudi_init_even_without_token_mount(tmp_path, reference, restartable):
+    from scripts.check_deployment import check_manifest
+    from scripts.propose_image import REPO, propose
+
+    data = candidate(REPO + ":v1")
+    data["metadata"] = {"name": "myaudi-api", "namespace": "myaudi-api"}
+    pod = data["spec"]["template"]["spec"]
+    pod["containers"][0]["name"] = "api"
+    extra = {"name": "extra", "image": reference}
+    if restartable:
+        extra["restartPolicy"] = "Always"
+    pod["initContainers"] = [{"name": "setup", "image": "example/setup:v1"}, extra]
+    assert not check_manifest(data)
+    path = tmp_path / "deployment.yaml"
+    before = yaml.safe_dump(data).encode()
+    path.write_bytes(before)
+    with pytest.raises(ValueError, match="unsafe deployment"):
+        propose(path, REPO + "@sha256:" + "b" * 64)
+    assert path.read_bytes() == before
+
+
 def test_single_worker_allows_unrelated_volumes_and_imported_environment():
     from scripts.check_deployment import check_manifest
 
@@ -310,6 +340,7 @@ def test_single_worker_allows_unrelated_volumes_and_imported_environment():
     app = pod["containers"][0]
     app["name"] = "api"
     app["envFrom"] = [{"secretRef": {"name": "fixture"}}]
+    pod["initContainers"] = [{"name": "setup", "image": "mirror.example:5000/team/myaudi-api-tools:v1"}]
     app["env"].append({"name": "WEB_CONCURRENCY", "value": "1"})
     pod["volumes"].append({"name": "scratch", "emptyDir": {}})
     pod["containers"].append({"name": "helper", "image": "example/helper:v1",
