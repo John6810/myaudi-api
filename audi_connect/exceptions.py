@@ -9,6 +9,10 @@ class AuthenticationError(AudiConnectError):
     """Raised when authentication fails (bad credentials, expired session, etc.)."""
 
 
+class VehicleListUnavailable(AuthenticationError):
+    """Temporary upstream failure during vehicle list validation."""
+
+
 class AccessTokenRejected(AuthenticationError):
     """The vehicle list requires a fresh access token."""
 

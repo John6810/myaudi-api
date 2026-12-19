@@ -12,10 +12,12 @@ from audi_connect.auth import AudiAuth
 from audi_connect.client import AudiVehicleClient
 from audi_connect.exceptions import (
     AccessTokenRejected,
+    AuthenticationError,
     RefreshTokenRejected,
     RequestTimeoutError,
     TokenRefreshError,
 )
+from audi_connect.oauth import AudiOAuth
 from audi_connect.vehicle import AudiVehicle
 
 
@@ -60,6 +62,52 @@ async def cycle(watch):
     watch.auth, watch.fleet = await main._watch_cycle(
         watch.session, watch.args, watch.auth, watch.fleet, watch.states, on_change=watch.changed,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [408, 429, 503])
+async def test_temporary_inventory_outage_waits_for_next_cycle(watch, monkeypatch, status):
+    initial = watch.auth
+    initial._api.request = AsyncMock(side_effect=[
+        (SimpleNamespace(status=status), ""),
+        (SimpleNamespace(status=200), '{"data":{"userVehicles":[{"vin":"DEMO"}]}}'),
+    ])
+    monkeypatch.setattr(main, "connect_and_get_vehicles", connection.connect_and_get_vehicles)
+    monkeypatch.setattr(connection, "AudiAuth", MagicMock(return_value=initial))
+    watch.auth, watch.fleet = None, []
+    await cycle(watch)
+    watch.poll.assert_not_awaited()
+    initial._api.request.assert_awaited_once()
+    await cycle(watch)
+    watch.poll.assert_awaited_once()
+    initial._oauth.login_device_code.assert_not_awaited()
+    watch.store.clear.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_login_refusal_stops_watch(watch, monkeypatch, reconnect):
+    if reconnect:
+        watch.auth = AsyncMock()
+        watch.auth.refresh_for_watch.side_effect = RefreshTokenRejected()
+    else:
+        watch.auth = None
+    api = AsyncMock()
+    api.request.return_value = (MagicMock(), '{"error":"access_denied"}')
+    issuer = AudiOAuth(api, country="DE")
+    monkeypatch.setattr("audi_connect.oauth.asyncio.sleep", AsyncMock())
+
+    async def declined(*args, **kwargs):
+        return await issuer._poll_device_token(
+            "https://issuer.invalid", "demo", "client", {"interval": 1, "expires_in": 600}
+        )
+
+    watch.connect.side_effect = declined
+    with pytest.raises(AuthenticationError, match="access_denied"):
+        await cycle(watch)
+    watch.connect.assert_awaited_once()
+    watch.poll.assert_not_awaited()
+    watch.changed.assert_not_awaited()
 
 
 @pytest.mark.asyncio

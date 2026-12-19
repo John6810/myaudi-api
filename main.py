@@ -27,6 +27,7 @@ from audi_connect.exceptions import (
     SpinRequiredError,
     TemperaturePrecisionError,
     TokenRefreshError,
+    VehicleListUnavailable,
     VehicleNotFoundError,
 )
 from audi_connect.utils import has_coordinates
@@ -262,7 +263,8 @@ async def _watch_cycle(session, args, auth, vehicles, prev_states, **callbacks):
         if not ready:
             auth = None  # If reconnection fails, never reuse the rejected session.
             auth, vehicles = await connect(use_cache=False)
-    except (TokenRefreshError, RequestTimeoutError, AuthenticationError, ClientError, OSError):
+    # A rejected login must reach the CLI instead of asking for approval again.
+    except (TokenRefreshError, RequestTimeoutError, VehicleListUnavailable, ClientError, OSError):
         print("[!] Authentication unavailable. Skipping this update.")
         return auth, vehicles
 

@@ -49,4 +49,4 @@ stateDiagram-v2
 
 ## Long-running CLI surveillance
 
-Before each poll the CLI checks the restored session age plus monotonic elapsed time. It refreshes after 45 minutes or earlier if a telemetry token is within five minutes of expiry. A transient failure skips the poll and preserves the last reliable state until the next regular interval. An explicit rejection or a missing renewal grant triggers fresh login and fleet reconstruction. A failed status read never replaces the comparison baseline.
+Before each poll the CLI checks the restored session age plus monotonic elapsed time. It refreshes after 45 minutes or earlier if a telemetry token is within five minutes of expiry. A transient failure skips the poll and preserves the last reliable state until the next regular interval. A rejected or missing refresh grant triggers fresh login and fleet reconstruction. If login itself fails with an authentication error (including declined or expired device approval), the CLI stops rather than repeatedly requesting approval. A failed status read never replaces the comparison baseline.

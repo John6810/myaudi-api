@@ -8,7 +8,12 @@ from aiohttp import ClientResponseError
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import AccessTokenRejected, AudiConnectError, AuthenticationError
+from .exceptions import (
+    AccessTokenRejected,
+    AudiConnectError,
+    AuthenticationError,
+    VehicleListUnavailable,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +78,8 @@ class AudiVehicleClient:
         )
         if response.status == 401:
             raise AccessTokenRejected("Vehicle list access token rejected")
+        if response.status in (408, 429) or 500 <= response.status < 600:
+            raise VehicleListUnavailable(f"Vehicle list unavailable (HTTP {response.status})")
         if response.status != 200:
             raise AuthenticationError(f"Vehicle list unavailable (HTTP {response.status})")
         vins = json.loads(rsptxt)
