@@ -60,7 +60,7 @@ async def check_vehicles(
                 await on_error(vehicle, e)
             continue
 
-        current = vehicle.get_brief()
+        current = vehicle.get_brief(strict=True)
         prev = prev_states.get(vehicle.vin, {})
 
         if not prev:

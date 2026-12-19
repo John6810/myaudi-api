@@ -315,9 +315,11 @@ X-Audi-Signature: sha256=<hex>
 
 Where the hex is `HMAC-SHA256(secret, raw_request_body)`. The receiver MUST verify against the **raw** body (n8n: enable "raw body" on the webhook node before validating). The `state` dict above is the same shape as `AudiVehicle.get_brief()`.
 
+The CLI and watcher use `Unknown` rather than the historical `Locked` fallback for missing, contradictory or duplicate access data. REST compatibility fields are unchanged; use structured access telemetry for decisions.
+
 ### goodnight_check event
 
-Sent by the background watcher at `AUDI_GOODNIGHT_HOUR` (local time, using the `TZ` env var) when a vehicle is unlocked or has its charging cable disconnected. Fires once per day at the configured hour. **Not sent when everything is fine** — alert-only, no "all good" notification.
+Sent by the background watcher at `AUDI_GOODNIGHT_HOUR` (local time, using the `TZ` env var) when a vehicle is unlocked, its lock state cannot be established (`lock_unknown`, `checks.locked: null`), or its charging cable is disconnected. Fires once per day at the configured hour. **Not sent when everything is fine** — alert-only, no "all good" notification.
 
 Requires `AUDI_WATCH_INTERVAL > 0` (the goodnight check piggybacks on the watcher loop) and `AUDI_GOODNIGHT_HOUR ∈ [1, 23]`.
 

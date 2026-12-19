@@ -108,7 +108,7 @@ async def cmd_status(args):
         await vehicle.update(trips=not args.brief)
 
         if args.brief:
-            brief = vehicle.get_brief()
+            brief = vehicle.get_brief(strict=True)
             print(f"  {brief.get('vehicle', vehicle.vin)}")
             print(f"  Locked:   {brief.get('locked', '?')}")
             print(f"  Position: {brief.get('position', '?')}")
@@ -126,7 +126,7 @@ async def cmd_status(args):
         print(f"  VIN: {vehicle.vin}")
         print(f"{'=' * 60}\n")
 
-        dashboard = vehicle.get_dashboard()
+        dashboard = vehicle.get_dashboard(strict=True)
         max_key_len = max(len(k) for k in dashboard) if dashboard else 0
 
         for key, value in dashboard.items():

@@ -448,7 +448,8 @@ async def _goodnight_check(vehicles, on_alert) -> None:
     least one alert is raised.
 
     Alerts:
-      - "unlocked"  if vehicle.doors_trunk_status != "Locked"
+      - "unlocked" for explicit open or unlocked access
+      - "lock_unknown" when access telemetry is insufficient
       - "unplugged" if vehicle.plug_state is not None and != "connected"
 
     For ICE vehicles (plug_state is None), the plug check is skipped silently
@@ -459,9 +460,11 @@ async def _goodnight_check(vehicles, on_alert) -> None:
         checks = {}
 
         # Lock check — always applicable
-        locked = vehicle.doors_trunk_status == "Locked"
+        locked = vehicle.sensor_access[0]
         checks["locked"] = locked
-        if not locked:
+        if locked is None:
+            alerts.append("lock_unknown")
+        elif not locked:
             alerts.append("unlocked")
 
         # Plug check — only when the vehicle reports a plug state at all

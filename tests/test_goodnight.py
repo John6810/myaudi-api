@@ -1,7 +1,6 @@
 """Tests for the goodnight check feature.
 
-The lock canonical is vehicle.doors_trunk_status — a string property returning
-'Locked' / 'Closed' / 'Open'. The plug canonical is vehicle.plug_state — an
+The lock check uses tri-state access telemetry. The plug canonical is vehicle.plug_state — an
 Optional[str] returning 'connected' / 'disconnected' / None (None = ICE).
 """
 
@@ -21,6 +20,7 @@ def _vehicle(vin="WAU1", locked=True, plug=None, title="Test"):
     v = MagicMock()
     v.vin = vin
     v.title = title
+    v.sensor_access = (locked, None)
     v.doors_trunk_status = "Locked" if locked else "Closed"
     if plug is None:
         v.plug_state = None

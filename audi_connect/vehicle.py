@@ -400,6 +400,8 @@ class AudiVehicle:
 
     def _access_status(self) -> str:
         """Return the primary doors/liftgate state from explicit telemetry."""
+        if self._vehicle_data and self._vehicle_data.duplicate_doors:
+            return "unknown"
         closures = [
             self.front_left_door_open,
             self.front_right_door_open,
@@ -444,6 +446,8 @@ class AudiVehicle:
         ]
         if any(state is False for state in required):
             return False
+        if self._vehicle_data and self._vehicle_data.duplicate_windows:
+            return None
         if all(state is True for state in required):
             return True
         return None
@@ -453,9 +457,7 @@ class AudiVehicle:
         """Return doors locked and ordinary windows closed for Home Assistant."""
         if not self.status_available or not self._vehicle_data:
             return None, None
-        locked = None
-        if not self._vehicle_data.duplicate_doors:
-            locked = {"locked": True, "open": False, "unlocked": False}.get(self._access_status())
+        locked = {"locked": True, "open": False, "unlocked": False}.get(self._access_status())
         if self._vehicle_data.duplicate_windows:
             return locked, None
         windows = (self.front_left_window_open, self.front_right_window_open,
@@ -692,11 +694,18 @@ class AudiVehicle:
     async def stop_preheater(self) -> None:
         await self._auth.stop_preheater(self.vin)
 
-    def get_brief(self) -> dict[str, str]:
+    def _access_label(self, strict: bool) -> str:
+        # Keep the existing REST shape and labels, but never use a legacy
+        # default as evidence for operator output or notifications.
+        if strict and self.sensor_access[0] is None:
+            return "Unknown"
+        return self.doors_trunk_status
+
+    def get_brief(self, *, strict: bool = False) -> dict[str, str]:
         """Return only the 3 most important fields: locked status, position, range."""
         data: dict[str, str] = {}
         data["vehicle"] = f"{self.title or self.vin}"
-        data["locked"] = self.doors_trunk_status
+        data["locked"] = self._access_label(strict)
 
         pos = self.position
         if has_coordinates(pos):
@@ -716,7 +725,7 @@ class AudiVehicle:
 
         return data
 
-    def get_dashboard(self) -> dict[str, object]:
+    def get_dashboard(self, *, strict: bool = False) -> dict[str, object]:
         """Return a dict of human-readable vehicle status fields."""
         data: dict[str, object] = {}
         data["vehicle"] = f"{self.title} - {self.model} ({self.model_year})"
@@ -739,7 +748,7 @@ class AudiVehicle:
         elif self.is_moving:
             data["position"] = "Vehicle is moving"
 
-        data["doors_trunk"] = self.doors_trunk_status
+        data["doors_trunk"] = self._access_label(strict)
         data["windows"] = "Open" if self.any_window_open else "Closed"
         data["access"] = self.access_state
         if self.hood_open:

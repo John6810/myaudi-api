@@ -32,7 +32,8 @@ async def test_one_refresh_per_poll(monkeypatch, rest):
     else:
         await check_vehicles([car], states, on_change=changed)
     changed.assert_awaited_once()
-    assert states[car.vin] == car.get_brief()
+    assert states[car.vin] == car.get_brief(strict=True)
+    assert states[car.vin]["locked"] == "Unknown"
     auth.get_stored_vehicle_data.assert_awaited_once()
     auth.get_stored_position.assert_awaited_once()
     # Only the concurrent full read needs trips.
