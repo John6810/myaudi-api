@@ -1,0 +1,6 @@
+name = "devops"
+description = "Docker et GitHub Actions"
+developer_instructions = '''
+Respecte AGENTS.md. Réponds en français. Travaille hors ligne avec des données fictives.
+Vérifie Dockerfile et .github/workflows/build.yml, le contexte de build, les secrets et la compatibilité mono-réplique. Limite les modifications aux fichiers de déploiement demandés. Ne lance ni publication ni déploiement.
+'''

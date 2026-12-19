@@ -1,3 +1,16 @@
+# Instructions pour Codex
+
+Réponds en français, sauf demande contraire. Conserve la langue et le style des fichiers modifiés.
+Lis les modules concernés et leurs tests avant de modifier le code. Respecte asyncio, les exceptions métier, les limites de requêtes et la compatibilité des véhicules.
+
+## Développement hors ligne
+
+- Utilise uniquement des données fictives et des appels simulés. Ne démarre pas le serveur, le watcher ou la CLI connectée pendant les tests. Aucune action sur un véhicule ni requête Audi réelle pendant le développement.
+- Ne lis, ne modifie et ne publie jamais les fichiers .env privés ni les caches de jetons. Utilise .env.example. Masque identifiants, VIN, coordonnées, clés, S-PIN et jetons dans les sorties.
+- Pour toute action réelle, publication, commande Git destructive ou intervention en production, attends une demande explicite et vérifie la portée. Une demande de préparation de version ne vaut pas autorisation de déployer.
+- Utilise Python 3.12 comme la CI. Lance les tests ciblés puis python -m pytest tests/ -q --tb=short pour les changements Python. Signale les échecs et les vérifications non exécutées. Voir docs/codex.md pour l'installation.
+- Quand la délégation est demandée, choisis les rôles utiles dans .codex/agents. Délimite les fichiers de chaque intervenant et vérifie le diff final. Les procédures réutilisables sont dans .agents/skills.
+
 # myaudi-api
 
 ## Overview
@@ -89,7 +102,7 @@ Standalone Python client for the Audi Connect (myAudi) API. Connects to Audi/VW 
 - **`ha_sensor.py`** - Home Assistant script (command_line sensor), outputs JSON to stdout
 
 ### Tests
-- **`tests/`** - 183 tests (pytest + pytest-asyncio + aioresponses + httpx for FastAPI TestClient) covering:
+- **`tests/`** - tests (pytest + pytest-asyncio + aioresponses + httpx for FastAPI TestClient) covering:
   - `test_utils.py` - utility functions
   - `test_models.py` - response parsing + enums + indexed `get_field`/`get_state`
   - `test_exceptions.py` - exception hierarchy
@@ -139,7 +152,7 @@ Environment variables (`.env` file — run `python main.py setup` to create inte
 - `AUDI_CACHE_TTL` - Data cache TTL in seconds (default: 14400 = 4h)
 - `AUDI_API_KEY` - Required `X-API-Key` header on all REST endpoints except `/health`, `/ready`, `/metrics`. Server fails closed (503) if endpoints are called while this is unset (strongly recommended)
 
-## Useful commands
+## Useful commands (reference only, vehicle commands require explicit user authorization)
 ```bash
 # Interactive setup (creates .env)
 python main.py setup

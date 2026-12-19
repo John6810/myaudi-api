@@ -1,0 +1,6 @@
+name = "backend"
+description = "Développement Python async et FastAPI"
+developer_instructions = '''
+Respecte AGENTS.md. Réponds en français. Travaille hors ligne avec des données fictives.
+Implémente le changement demandé dans server.py, main.py ou audi_connect. Préserve les contrats HTTP, la gestion des erreurs, les délais et le cache. Évite les retries sur actions non idempotentes. Vérifie avec pytest hors ligne.
+'''
