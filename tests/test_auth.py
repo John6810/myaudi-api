@@ -1,5 +1,6 @@
 """Tests for audi_connect.auth module."""
 
+import json
 import time
 
 import pytest
@@ -9,7 +10,13 @@ from audi_connect.auth import AudiAuth
 from audi_connect.client import AudiVehicleClient
 from audi_connect.oauth import AudiOAuth
 from audi_connect.oauth_state import OAuthState
-from audi_connect.exceptions import AuthenticationError, TokenRefreshError
+from audi_connect.exceptions import (
+    AccessTokenRejected,
+    AuthenticationError,
+    RefreshTokenRejected,
+    RequestTimeoutError,
+    TokenRefreshError,
+)
 
 
 def _make_token_store(cached=None):
@@ -89,6 +96,35 @@ class TestTokenRestore:
 
 class TestLogin:
     @pytest.mark.asyncio
+    async def test_revoked_cache_reapproval_persists_latest_grant(self, monkeypatch):
+        store = _make_token_store(cached={**_make_tokens(), "saved_at": time.time() - 7200})
+        api = MagicMock()
+
+        def response(body, status=200):
+            return MagicMock(status=status, cookies={}), json.dumps(body)
+
+        api.request = AsyncMock(side_effect=[
+            response({"error": "invalid_grant"}, 400),
+            {"countries": {"countrySpecifications": {"DE": {"defaultLanguage": "de"}}}},
+            {}, {},
+            response({"device_code": "demo", "expires_in": 300, "interval": 1}),
+            response({"access_token": "demo", "id_token": "demo", "refresh_token": "demo"}),
+            response({"access_token": "demo"}),
+            response({"client_id": "demo"}),
+            response({"refresh_token": "initial", "expires_in": 3600}),
+            response({"access_token": "demo", "refresh_token": "rotated"}),
+            response({"data": {"userVehicles": []}}),
+        ])
+        monkeypatch.setattr("audi_connect.oauth.asyncio.sleep", AsyncMock())
+        approve = MagicMock()
+        auth = AudiAuth(api, country="DE", token_store=store)
+        assert await auth.login("demo", "dummy", on_verification=approve) == []
+        approve.assert_called_once()
+        store.clear.assert_called_once()
+        store.save.assert_called_once()
+        assert store.save.call_args.args[0].mbb_oauth_token["refresh_token"] == "rotated"
+
+    @pytest.mark.asyncio
     async def test_login_with_valid_cache(self):
         api = MagicMock()
         api.set_xclient_id = MagicMock()
@@ -157,7 +193,7 @@ class TestLogin:
         })
 
         # First validation fails (dead AZS token), post-refresh retry succeeds.
-        calls = AsyncMock(side_effect=[Exception("token expired"), [{"vin": "X"}]])
+        calls = AsyncMock(side_effect=[AccessTokenRejected("token expired"), [{"vin": "X"}]])
         with patch.object(AudiVehicleClient, "get_vehicle_list", calls):
             result = await auth.login("user@test.com", "password123")
 
@@ -178,7 +214,7 @@ class TestLogin:
 
         auth = AudiAuth(api, country="DE", token_store=store)
         auth._oauth = AsyncMock()
-        auth._oauth.refresh_tokens = AsyncMock(side_effect=Exception("invalid_grant"))
+        auth._oauth.refresh_tokens = AsyncMock(side_effect=RefreshTokenRejected("invalid_grant"))
         auth._oauth.login_device_code = AsyncMock(return_value=_make_tokens())
 
         with patch.object(AudiVehicleClient, "get_vehicle_list", AsyncMock(return_value=[])):
@@ -186,6 +222,45 @@ class TestLogin:
 
         auth._oauth.login_device_code.assert_awaited_once()
         store.clear.assert_called()  # stale cache dropped before re-login
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [AuthenticationError, RequestTimeoutError])
+    async def test_validation_outage_does_not_force_refresh_or_consent(self, error):
+        store = _make_token_store(cached={**_make_tokens(), "saved_at": time.time()})
+        auth = AudiAuth(MagicMock(), country="DE", token_store=store)
+        auth._oauth = AsyncMock()
+        validate = AsyncMock(side_effect=error("GraphQL unavailable"))
+        with patch.object(AudiVehicleClient, "get_vehicle_list", validate):
+            with pytest.raises(error, match="GraphQL unavailable"):
+                await auth.login("demo", "dummy")
+
+        validate.assert_awaited_once()
+        auth._oauth.refresh_tokens.assert_not_awaited()
+        auth._oauth.login_device_code.assert_not_awaited()
+        auth._oauth.login.assert_not_awaited()
+        store.clear.assert_not_called()
+        store.save.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("forced", [False, True], ids=["stale-cache", "expired-access"])
+    async def test_refresh_timeout_preserves_cache_without_consent(self, forced):
+        age = 60 if forced else 7200
+        store = _make_token_store(cached={**_make_tokens(), "saved_at": time.time() - age})
+        auth = AudiAuth(MagicMock(), country="DE", token_store=store)
+        auth._oauth = AsyncMock()
+        auth._oauth.refresh_tokens.side_effect = RequestTimeoutError("temporary outage")
+        validate = AsyncMock(side_effect=AccessTokenRejected("expired"))
+        with patch.object(AudiVehicleClient, "get_vehicle_list", validate):
+            with pytest.raises(TokenRefreshError) as exc:
+                await auth.login("demo", "dummy")
+
+        assert not isinstance(exc.value, RefreshTokenRejected)
+        assert validate.await_count == (1 if forced else 0)
+        auth._oauth.refresh_tokens.assert_awaited_once()
+        auth._oauth.login_device_code.assert_not_awaited()
+        auth._oauth.login.assert_not_awaited()
+        store.clear.assert_not_called()
+        store.save.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_login_fresh_when_no_cache_eu_uses_device_code(self):

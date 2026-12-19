@@ -9,7 +9,7 @@ from aiohttp import ClientResponseError
 
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import AudiConnectError, AuthenticationError
+from .exceptions import AccessTokenRejected, AudiConnectError, AuthenticationError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,14 +68,22 @@ class AudiVehicleClient:
             else "https://app-api.live-my.audi.com/vgql/v1/graphql"
         )
 
-        _, rsptxt = await self._api.request(
+        response, rsptxt = await self._api.request(
             "POST", graphql_url, json.dumps(graphql_query),
             headers=headers, allow_redirects=False, rsp_wtxt=True,
         )
+        if response.status == 401:
+            raise AccessTokenRejected("Vehicle list access token rejected")
+        if response.status != 200:
+            raise AuthenticationError(f"Vehicle list unavailable (HTTP {response.status})")
         vins = json.loads(rsptxt)
 
         if "errors" in vins:
-            raise AuthenticationError(f"GraphQL API returned errors: {vins['errors']}")
+            for error in vins["errors"] or []:
+                extensions = error.get("extensions") if isinstance(error, dict) else None
+                if isinstance(extensions, dict) and extensions.get("code") == "UNAUTHENTICATED":
+                    raise AccessTokenRejected("Vehicle list access token rejected")
+            raise AuthenticationError("GraphQL vehicle list unavailable")
         if "data" not in vins or vins["data"] is None:
             raise AuthenticationError("No data in API response")
         if vins["data"].get("userVehicles") is None:

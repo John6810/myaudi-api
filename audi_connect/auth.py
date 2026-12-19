@@ -11,7 +11,7 @@ from .endpoints import AudiEndpoints
 from .oauth import AudiOAuth, uses_device_code
 from .oauth_state import OAuthState
 from .token_store import TokenStore
-from .exceptions import AuthenticationError, TokenRefreshError
+from .exceptions import AccessTokenRejected, AuthenticationError, RefreshTokenRejected, TokenRefreshError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -173,29 +173,17 @@ class AudiAuth:
         """
         if self._try_restore_tokens():
             try:
-                # Stale access tokens are refreshed via the persisted refresh
-                # tokens rather than falling through to a full login — which on
-                # EU would demand a manual device-code re-approval.
-                # refresh_tokens() self-gates on the MBB expiry: fresh caches
-                # skip the upstream calls entirely.
-                await self.refresh_tokens(self._restored_age_sec)
-                return await self.client.get_vehicle_list()
-            except TokenRefreshError as e:
-                _LOGGER.info("Token refresh failed: %s. Re-authenticating...", e)
-                self._reset_auth_state()
-            except Exception as e:
-                # The freshness gate keys off the MBB expiry (1h), but the AZS
-                # token dies much sooner (~10min) — a restore can pass the gate
-                # and still fail validation here. Force-refresh all 3 tokens and
-                # retry once before surrendering to a full login, which on EU
-                # would cost an interactive device-code approval.
-                _LOGGER.info("Cached tokens rejected (%s) — forcing a token refresh...", e)
+                refreshed = await self.refresh_tokens(self._restored_age_sec)
                 try:
-                    await self.refresh_tokens(self._restored_age_sec, force=True)
                     return await self.client.get_vehicle_list()
-                except Exception as e2:
-                    _LOGGER.info("Forced refresh failed: %s. Re-authenticating...", e2)
-                    self._reset_auth_state()
+                except AccessTokenRejected:
+                    # AZS can expire before MBB. Retry validation once, but not
+                    # after a refresh we just performed or an unrelated outage.
+                    if refreshed or not await self.refresh_tokens(self._restored_age_sec, force=True):
+                        raise
+                    return await self.client.get_vehicle_list()
+            except RefreshTokenRejected:
+                _LOGGER.info("Refresh grant rejected; requesting a new session.")
 
         _LOGGER.info("Starting login to Audi Connect...")
         if uses_device_code(self._country):
@@ -211,6 +199,7 @@ class AudiAuth:
     def _reset_auth_state(self) -> None:
         """Drop cached tokens and delegates ahead of a fresh full login."""
         self._token_store.clear()
+        self._state = None
         self._client = None
         self._actions = None
 
@@ -254,5 +243,10 @@ class AudiAuth:
             _LOGGER.info("Token refresh successful!")
             return True
 
+        except RefreshTokenRejected:
+            self._reset_auth_state()
+            raise
+        except TokenRefreshError:
+            raise
         except Exception as e:
-            raise TokenRefreshError(f"Token refresh failed: {e}") from e
+            raise TokenRefreshError("Token refresh failed (network or upstream error)") from e

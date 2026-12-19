@@ -18,7 +18,7 @@ from audi_connect.api import AudiAPI
 from audi_connect.auth import AudiAuth
 from audi_connect.client import AudiVehicleClient
 from audi_connect.endpoints import AudiEndpoints
-from audi_connect.exceptions import RequestTimeoutError
+from audi_connect.exceptions import AccessTokenRejected, AuthenticationError, RequestTimeoutError
 from audi_connect.vehicle import AudiVehicle
 
 
@@ -73,6 +73,19 @@ async def actions(api, endpoints):
 
 
 class TestClientIntegration:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status, code, rejected", [
+        (401, None, True), (200, "UNAUTHENTICATED", True),
+        (429, "UNAUTHENTICATED", False), (503, None, False), (200, "INTERNAL", False),
+    ])
+    async def test_graphql_auth_classification(self, client, status, code, rejected):
+        with aioresponses() as mock:
+            mock.post("https://app-api.live-my.audi.com/vgql/v1/graphql",
+                      status=status, payload={"errors": [{"extensions": {"code": code}}]})
+            with pytest.raises(AuthenticationError) as caught:
+                await client.get_vehicle_list()
+            assert isinstance(caught.value, AccessTokenRejected) is rejected
+
     @pytest.mark.asyncio
     async def test_get_vehicle_list(self, client):
         graphql_response = {

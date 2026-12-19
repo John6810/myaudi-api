@@ -22,7 +22,7 @@ Suivi des avertissements de test : le mock de résolution régionale respecte le
   Validation Windows hors ligne : 384 → 415 tests réussis, dont 31 nouveaux cas (6 concurrence, 2 surveillance, 23 cache), aucun avertissement avec `-W error`. Couverture sur le même périmètre : 75,02 % → 77,67 % ; serveur : 69,48 % → 81,21 %. À 4 cycles/h, le watcher REST passe de 32 à 16 lectures théoriques par véhicule et par heure, hors authentification, découverte régionale, commandes et reprises.
 
 - [x] **P1.3 — Position indisponible.** Simuler absence normale, 401, 503 et timeout jusqu’au résumé ; seules les absences attendues indiquent un déplacement. 404 seul assimilé à un déplacement ; sans lecture ou en panne, position inconnue. 424 tests validés avec `-W error`.
-- [ ] **P1.4 — Session OAuth.** Conserver le cache fictif sur timeout, 429 et 503 ; le supprimer sur révocation explicite.
+- [x] **P1.4 — Session OAuth.** Conserver le cache fictif sur timeout, 429 et 503 ; le supprimer sur révocation explicite. Seul un rejet explicite du renouvellement relance la connexion. 464 tests validés avec `-W error`.
 - [ ] **P1.5 — Confidentialité et webhooks.** Vérifier les logs formatés, la signature sur les octets transmis, le mode sans secret et zéro transfert sur 307/308.
 - [ ] **P1.6 — Région MBB.** Deux lectures concurrentes partagent une découverte ; après échec, un nouvel essai peut remplacer le repli.
 - [ ] **P1.7 — Réponses partielles.** Avec sections et statuts nuls, préserver les mesures valides et laisser les autres inconnues.

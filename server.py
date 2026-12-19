@@ -75,6 +75,7 @@ from audi_connect.vehicle import AudiVehicle
 from audi_connect.watcher import check_vehicles
 from audi_connect.exceptions import (
     AudiConnectError,
+    RefreshTokenRejected,
     RequestTimeoutError,
     SpinRequiredError,
 )
@@ -229,17 +230,13 @@ class AudiClient:
         """Login if needed (expired or missing). Thread-safe via lock.
 
         Tries an incremental token refresh first (3 upstream calls vs ~10
-        for a full login); falls back to login() if refresh fails or no
-        auth context exists yet.
+        for a full login); reauthenticate only for a rejected or missing grant.
         """
         if not self._needs_refresh():
             return True
         async with self._auth_lock:
             if not self._needs_refresh():
                 return True
-            # Try a token refresh first (3 upstream calls vs ~10 for
-            # full login). Fall back to login() if refresh fails or
-            # if we don't have an auth context yet.
             if self._auth is not None and self.authenticated:
                 elapsed = int(time.time() - self._auth_time)
                 try:
@@ -256,10 +253,13 @@ class AudiClient:
                         return True
                     # False — no usable auth context (e.g. missing refresh
                     # token): fall through to full login.
-                except Exception as e:
-                    log.warning("Token refresh failed (%s) — falling back to full login", e)
+                except RefreshTokenRejected:
+                    log.warning("Refresh grant rejected; starting a new session")
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
-                    # Fall through to full login.
+                except Exception as exc:
+                    log.warning("Refresh unavailable: %s", type(exc).__name__)
+                    audi_auth_refresh_total.labels(result="refresh_failure").inc()
+                    return False
             return await self.login()
 
     async def login(self) -> bool:

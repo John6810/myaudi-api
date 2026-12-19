@@ -17,7 +17,10 @@ from bs4 import BeautifulSoup
 
 from .api import AudiAPI
 from .endpoints import cariad_url
-from .exceptions import AuthenticationError, CountryNotSupportedError
+from .exceptions import (
+    AuthenticationError, CountryNotSupportedError, RefreshTokenRejected,
+    RequestTimeoutError, TokenRefreshError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -548,6 +551,8 @@ class AudiOAuth:
             rsp_wtxt=True,
         )
         vw_token = json.loads(mbboauth_refresh_rsptxt)
+        if vw_token.get("refresh_token"):
+            mbb_oauth_token["refresh_token"] = vw_token["refresh_token"]
 
         return {
             "bearer_token": bearer_token_json,
@@ -561,6 +566,33 @@ class AudiOAuth:
             "mbb_oauth_base_url": mbb_oauth_base_url,
             "language": language,
         }
+
+    async def _refresh_request(self, stage: str, url: str, data: str, headers: dict) -> dict:
+        """Validate one exchange without exposing response bodies or credentials."""
+        try:
+            response, text = await self._api.request(
+                "POST", url, data, headers=headers, single_attempt=True, rsp_wtxt=True,
+            )
+        except (RequestTimeoutError, OSError):
+            raise TokenRefreshError(f"{stage} refresh transport failure") from None
+
+        status = response.status
+        if status not in (200, 400, 401):
+            raise TokenRefreshError(f"{stage} refresh failed (HTTP {status})")
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            raise TokenRefreshError(f"Invalid {stage} refresh response") from None
+        if not isinstance(payload, dict):
+            raise TokenRefreshError(f"Invalid {stage} refresh response")
+        # AZS exchanges an ID token, not a refresh token. Its rejection cannot
+        # establish that the user's persisted refresh grants were revoked.
+        if status in (400, 401) and stage in ("MBB", "IDK") and payload.get("error") == "invalid_grant":
+            raise RefreshTokenRejected(f"{stage} refresh grant rejected")
+        access = payload.get("access_token")
+        if status != 200 or "error" in payload or not isinstance(access, str) or not access.strip():
+            raise TokenRefreshError(f"{stage} refresh failed (HTTP {status})")
+        return payload
 
     async def refresh_tokens(
         self,
@@ -590,13 +622,13 @@ class AudiOAuth:
             "scope": "sc2:fal",
         }
         encoded = urlencode(mbboauth_refresh_data, encoding="utf-8").replace("+", "%20")
-        _, rsptxt = await self._api.request(
-            "POST", mbb_oauth_base_url + "/mobile/oauth2/v1/token",
-            encoded, headers=headers, allow_redirects=False, rsp_wtxt=True,
+        vw_token = await self._refresh_request(
+            "MBB", mbb_oauth_base_url + "/mobile/oauth2/v1/token", encoded, headers,
         )
-        vw_token = json.loads(rsptxt)
 
-        if "refresh_token" in vw_token:
+        # OAuthState is frozen, but its token dictionaries are not.
+        mbb_oauth_token = mbb_oauth_token.copy()
+        if vw_token.get("refresh_token"):
             mbb_oauth_token["refresh_token"] = vw_token["refresh_token"]
 
         # Refresh IDK bearer token
@@ -614,11 +646,9 @@ class AudiOAuth:
             "response_type": "token id_token",
         }
         encoded = urlencode(tokenreq_data, encoding="utf-8").replace("+", "%20")
-        _, rsptxt = await self._api.request(
-            "POST", token_endpoint, encoded,
-            headers=headers, allow_redirects=False, rsp_wtxt=True,
-        )
-        new_bearer_token = json.loads(rsptxt)
+        new_bearer_token = await self._refresh_request("IDK", token_endpoint, encoded, headers)
+        if not new_bearer_token.get("refresh_token") and bearer_token.get("refresh_token"):
+            new_bearer_token["refresh_token"] = bearer_token["refresh_token"]
 
         # Refresh AZS token
         headers = {
@@ -635,12 +665,9 @@ class AudiOAuth:
             "stage": "live",
             "config": "myaudi",
         }
-        _, rsptxt = await self._api.request(
-            "POST", authorization_server_base_url + "/token",
-            json.dumps(asz_req_data), headers=headers,
-            allow_redirects=False, rsp_wtxt=True,
+        audi_token = await self._refresh_request(
+            "AZS", authorization_server_base_url + "/token", json.dumps(asz_req_data), headers,
         )
-        audi_token = json.loads(rsptxt)
 
         return {
             "bearer_token": new_bearer_token,

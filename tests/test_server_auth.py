@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import server as api_module
+from audi_connect.exceptions import RefreshTokenRejected, TokenRefreshError
 
 
 @pytest.fixture
@@ -34,10 +35,10 @@ class TestEnsureAuthRefreshFirst:
         login_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_refresh_failure_falls_back_to_login(self, client_in_refresh_window, monkeypatch):
-        """If refresh_tokens raises, ensure_auth falls back to login."""
+    async def test_refresh_rejection_falls_back_to_login(self, client_in_refresh_window, monkeypatch):
+        """Only explicit rejection warrants a new login after refresh fails."""
         c = client_in_refresh_window
-        c._auth.refresh_tokens = AsyncMock(side_effect=Exception("boom"))
+        c._auth.refresh_tokens = AsyncMock(side_effect=RefreshTokenRejected("invalid_grant"))
         login_mock = AsyncMock(return_value=True)
         monkeypatch.setattr(c, "login", login_mock)
 
@@ -46,6 +47,19 @@ class TestEnsureAuthRefreshFirst:
         assert result is True
         c._auth.refresh_tokens.assert_awaited_once()
         login_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_refresh_outage_does_not_login(self, client_in_refresh_window, monkeypatch):
+        c = client_in_refresh_window
+        last_success = c._auth_time
+        c._auth.refresh_tokens = AsyncMock(side_effect=TokenRefreshError("temporary outage"))
+        login_mock = AsyncMock(return_value=True)
+        monkeypatch.setattr(c, "login", login_mock)
+
+        assert await c.ensure_auth() is False
+        assert c._auth_time == last_success
+        c._auth.refresh_tokens.assert_awaited_once()
+        login_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_no_refresh_when_no_auth_context(self, monkeypatch):

@@ -9,8 +9,16 @@ class AuthenticationError(AudiConnectError):
     """Raised when authentication fails (bad credentials, expired session, etc.)."""
 
 
+class AccessTokenRejected(AuthenticationError):
+    """The vehicle list requires a fresh access token."""
+
+
 class TokenRefreshError(AudiConnectError):
     """Raised when token refresh fails."""
+
+
+class RefreshTokenRejected(TokenRefreshError):
+    """The issuer explicitly rejected a refresh grant."""
 
 
 class VehicleNotFoundError(AudiConnectError):
