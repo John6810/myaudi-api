@@ -1,0 +1,38 @@
+"""Exercise individual polls, never the background loop."""
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+import server
+from audi_connect.vehicle import AudiVehicle
+from audi_connect.watcher import check_vehicles
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rest", [False, True])
+async def test_one_refresh_per_poll(monkeypatch, rest):
+    auth = AsyncMock()
+    auth.get_stored_vehicle_data.return_value = {
+        "fuelStatus": {"rangeStatus": {"value": {
+            "totalRange_km": 200, "carCapturedTimestamp": "2026-01-01T12:00:00Z",
+        }}}
+    }
+    auth.get_stored_position.return_value = None
+    auth.get_tripdata.return_value = {}
+    car = AudiVehicle(auth, {"vin": "DEMO"})
+    client = server.AudiClient()
+    client.vehicles = [car]
+    monkeypatch.setattr(server, "client", client)
+    states = {car.vin: {"locked": "Closed"}}
+    changed = AsyncMock()
+    if rest:
+        await asyncio.gather(server._poll_vehicles(states, changed), client.update_vehicles())
+    else:
+        await check_vehicles([car], states, on_change=changed)
+    changed.assert_awaited_once()
+    assert states[car.vin] == car.get_brief()
+    auth.get_stored_vehicle_data.assert_awaited_once()
+    auth.get_stored_position.assert_awaited_once()
+    assert auth.get_tripdata.await_count == 2
