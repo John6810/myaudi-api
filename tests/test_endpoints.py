@@ -1,9 +1,10 @@
 """Tests for audi_connect.endpoints — URL building and home-region cache."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from audi_connect.api import AudiAPI
 from audi_connect.endpoints import AudiEndpoints, cariad_url
 
 
@@ -38,12 +39,13 @@ async def test_home_region_eu_api1_returns_static_without_api_call():
 @pytest.mark.asyncio
 async def test_home_region_caches_per_vin():
     # Force the legacy path so _fill calls api.get; verify second call is cached.
-    api = AsyncMock()
-    api.get = AsyncMock(return_value={
+    api = MagicMock(spec=AudiAPI)
+    api.get.return_value = {
         "homeRegion": {"baseUri": {"content": "https://mal-3a.prd.eu.dp.vwg-connect.com/api"}}
-    })
+    }
     ep = AudiEndpoints(api, country="US", api_level=0)  # legacy path triggers _fill
 
     await ep.home_region("WAUTEST")
     await ep.home_region("WAUTEST")  # second call must hit cache, not the API
     assert api.get.await_count == 1
+    api.use_token.assert_called_once()

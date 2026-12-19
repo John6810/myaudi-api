@@ -1,0 +1,9 @@
+-r requirements.txt
+pytest
+pytest-asyncio
+aioresponses
+httpx
+httpx2>=2.0.0
+pytest-cov
+ruff
+tzdata; sys_platform == "win32"
