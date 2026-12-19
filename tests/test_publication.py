@@ -13,6 +13,18 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text())["jobs"]["candidate"]
 
 
+def test_dependabot_groups_only_routine_version_updates():
+    config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
+    assert config["version"] == 2
+    assert {u["package-ecosystem"] for u in config["updates"]} == {"pip", "github-actions"}
+    for update in config["updates"]:
+        group, = update["groups"].values()
+        assert group["applies-to"] == "version-updates"
+        assert group["patterns"] == ["*"]
+        assert set(group["update-types"]) == {"patch", "minor"}
+        assert "ignore" not in update
+
+
 @pytest.mark.parametrize("filename", ["build.yml", "ci.yml", "image-check.yml", "p19-build-offline.yml", "promote-prod.yml"])
 def test_actions_are_pinned_to_full_revisions(filename):
     pipeline = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())

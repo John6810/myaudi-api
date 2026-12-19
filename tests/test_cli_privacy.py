@@ -96,7 +96,8 @@ def test_device_approval_stays_interactive_not_logged(car, monkeypatch, capsys, 
     uri = "https://example.invalid/approve"
     code = "DEMO-CODE"
 
-    async def connect(*args, on_verification):
+    async def connect(*args, on_verification, auth0_only):
+        assert auth0_only is False
         on_verification({
             "verification_uri": uri,
             "verification_uri_complete": f"{uri}?user_code={code}",

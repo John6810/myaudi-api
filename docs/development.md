@@ -100,6 +100,11 @@ For a new Audi-side endpoint (e.g. a charging-mode action or a fresh data field)
 
 ## Reproduce the runtime dependencies
 
+Dependabot groups routine minor and patch proposals separately for Python and
+GitHub Actions. Review major upgrades and security fixes individually. Compare
+Python proposals against the Linux lock before merging. Changes to package
+ranges alone do not update the image.
+
 The PR-only [image check](../.github/workflows/image-check.yml) builds without registry credentials or publishing, then imports the application with network and health checks disabled. The production Docker build installs binary packages from [requirements.lock](../requirements.lock) with mandatory hashes. This locks Python dependencies for Linux x86-64, not the mutable Python base image or OS packages.
 
 After changing a runtime constraint, regenerate the lock from the repository root with uv (tested with 0.14.0), review the diff and rerun the tests:
