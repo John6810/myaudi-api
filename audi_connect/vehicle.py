@@ -17,7 +17,7 @@ from .models import (
     VehicleDataResponse,
     WindowState,
 )
-from .utils import parse_float, parse_int
+from .utils import has_coordinates, parse_float, parse_int
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -699,7 +699,7 @@ class AudiVehicle:
         data["locked"] = self.doors_trunk_status
 
         pos = self.position
-        if pos and pos.get("latitude"):
+        if has_coordinates(pos):
             data["position"] = f"{pos['latitude']}, {pos['longitude']}"
             data["maps"] = f"https://www.google.com/maps?q={pos['latitude']},{pos['longitude']}"
         elif self.is_moving:
@@ -734,7 +734,7 @@ class AudiVehicle:
             data["adblue_range"] = f"{self.adblue_range} km"
 
         pos = self.position
-        if pos and pos.get("latitude"):
+        if has_coordinates(pos):
             data["position"] = f"{pos['latitude']}, {pos['longitude']}"
         elif self.is_moving:
             data["position"] = "Vehicle is moving"

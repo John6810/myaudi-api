@@ -1,11 +1,16 @@
 """Utility functions for Audi Connect."""
 
-from functools import reduce
-from datetime import datetime, timezone
-from typing import Any, Optional
 import logging
+from datetime import UTC, datetime, timezone
+from functools import reduce
+from typing import Any, Optional
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def has_coordinates(position: dict | None) -> bool:
+    """A complete GPS pair can lie on the equator or prime meridian."""
+    return position is not None and position.get("latitude") is not None and position.get("longitude") is not None
 
 
 def get_attr(dictionary: dict, keys: str, default: Any = None) -> Any:
@@ -25,7 +30,7 @@ def to_byte_array(hex_string: str) -> list[int]:
     return result
 
 
-def parse_int(val: Any) -> Optional[int]:
+def parse_int(val: Any) -> int | None:
     """Safely parse a value to int, returning None on failure."""
     try:
         return int(val)
@@ -33,7 +38,7 @@ def parse_int(val: Any) -> Optional[int]:
         return None
 
 
-def parse_float(val: Any) -> Optional[float]:
+def parse_float(val: Any) -> float | None:
     """Safely parse a value to float, returning None on failure."""
     try:
         return float(val)
@@ -41,7 +46,7 @@ def parse_float(val: Any) -> Optional[float]:
         return None
 
 
-def parse_datetime(time_value: Any) -> Optional[datetime]:
+def parse_datetime(time_value: Any) -> datetime | None:
     """Parse various datetime formats to a timezone-aware datetime."""
     if isinstance(time_value, datetime):
         return time_value
@@ -52,7 +57,7 @@ def parse_datetime(time_value: Any) -> Optional[datetime]:
         ]
         for fmt in formats:
             try:
-                return datetime.strptime(time_value, fmt).replace(tzinfo=timezone.utc)
+                return datetime.strptime(time_value, fmt).replace(tzinfo=UTC)
             except ValueError:
                 continue
     return None

@@ -111,6 +111,8 @@ Cold reads: position and last parking request GPS only; brief, watcher and Home 
 
 ### `GET /position`
 
+Latitude and longitude may each be zero. A complete pair is required for map links, including in the CLI and brief; a missing component is not a zero coordinate.
+
 Only an upstream parking-position 404 is interpreted as movement (the existing
 convention, not a speed measurement). On timeout, other HTTP errors or a missing
 coordinate pair, coordinates are omitted, `is_moving` is false and the brief reports

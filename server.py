@@ -79,6 +79,7 @@ from audi_connect.exceptions import (
     SpinRequiredError,
     TemperaturePrecisionError,
 )
+from audi_connect.utils import has_coordinates
 from audi_connect.vehicle import AudiVehicle
 from audi_connect.watcher import check_vehicles
 
@@ -740,7 +741,7 @@ async def get_position(request: Request, vin: str | None = Query(None, descripti
     for vehicle in vehicles:
         pos = vehicle.position
         data = {"vin": vehicle.vin, "title": vehicle.title, "is_moving": vehicle.is_moving}
-        if pos and pos.get("latitude"):
+        if has_coordinates(pos):
             data["latitude"] = pos["latitude"]
             data["longitude"] = pos["longitude"]
             data["google_maps"] = f"https://www.google.com/maps?q={pos['latitude']},{pos['longitude']}"
@@ -773,7 +774,7 @@ async def get_last_parked(
 
     await _read_vehicles(vehicle.vin, position_only=True)
     pos = vehicle.position
-    if not pos or not pos.get("latitude") or not pos.get("longitude"):
+    if not has_coordinates(pos):
         raise HTTPException(
             status_code=404,
             detail=f"No parking position available for VIN {vehicle.vin} (vehicle may be moving or fetch failed)",

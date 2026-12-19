@@ -26,6 +26,7 @@ from audi_connect.exceptions import (
     TemperaturePrecisionError,
     VehicleNotFoundError,
 )
+from audi_connect.utils import has_coordinates
 from audi_connect.watcher import check_vehicles
 
 load_dotenv()
@@ -145,7 +146,7 @@ async def cmd_position(args):
         pos = vehicle.position
 
         print(f"Vehicle: {vehicle.title} ({vehicle.vin})")
-        if pos and pos.get("latitude"):
+        if has_coordinates(pos):
             lat, lon = pos["latitude"], pos["longitude"]
             print(f"Position: {lat}, {lon}")
             maps_url = f"https://www.google.com/maps?q={lat},{lon}"
