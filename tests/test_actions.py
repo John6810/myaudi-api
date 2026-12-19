@@ -153,6 +153,27 @@ class TestLockUnlock:
         actions._api.request.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["lock", "unlock"])
+    async def test_legacy_challenge_and_dispatch_share_region(self, operation):
+        actions = _make_actions(api_level=0)
+        actions._api.request.side_effect = [
+            {"securityPinAuthInfo": {"securityToken": "challenge-fixture",
+                                     "securityPinTransmission": {"challenge": "abcd"}}},
+            {"securityToken": "dispatch-fixture"}, {},
+        ]
+        await actions.set_vehicle_lock("demo", lock=operation == "lock")
+        challenge, exchange, dispatch = actions._api.request.await_args_list
+        base = actions._endpoints.home_region_setter.return_value
+        prefix = f"{base}/api/rolesrights/authorization/v2"
+        assert challenge.args == (
+            "GET", f"{prefix}/vehicles/DEMO/services/rlu_v1/operations/{operation.upper()}/security-pin-auth-requested",
+        )
+        assert exchange.args == ("POST", f"{prefix}/security-pin-auth-completed")
+        assert dispatch.args == ("POST", f"{base}/api/bs/rlu/v1/vehicles/DEMO/{operation}")
+        assert dispatch.kwargs["headers"]["x-securityToken"] == "dispatch-fixture"
+        assert exchange.kwargs["single_attempt"] and dispatch.kwargs["single_attempt"]
+
+    @pytest.mark.asyncio
     async def test_lock_legacy_uses_rlu_rolesrights(self):
         actions = _make_actions(api_level=0, spin="1234")
         # Legacy path calls _get_security_token (rolesrights) then the rlu endpoint.

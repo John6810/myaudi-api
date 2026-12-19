@@ -1,9 +1,9 @@
 """Utility functions for Audi Connect."""
 
 import logging
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from functools import reduce
-from typing import Any, Optional
+from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 

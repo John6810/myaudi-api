@@ -2,16 +2,20 @@
 
 import logging
 import time
-from typing import Optional
 
+from .actions import AudiVehicleActions
 from .api import AudiAPI
 from .client import AudiVehicleClient
-from .actions import AudiVehicleActions
 from .endpoints import AudiEndpoints
+from .exceptions import (
+    AccessTokenRejected,
+    AuthenticationError,
+    RefreshTokenRejected,
+    TokenRefreshError,
+)
 from .oauth import AudiOAuth, uses_device_code
 from .oauth_state import OAuthState
 from .token_store import TokenStore
-from .exceptions import AccessTokenRejected, AuthenticationError, RefreshTokenRejected, TokenRefreshError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,22 +23,22 @@ _LOGGER = logging.getLogger(__name__)
 class AudiAuth:
     """Manages Audi Connect authentication state and delegates to client/actions."""
 
-    def __init__(self, api: AudiAPI, country: str, spin: Optional[str] = None, api_level: int = 1, token_store: Optional[TokenStore] = None):
+    def __init__(self, api: AudiAPI, country: str, spin: str | None = None, api_level: int = 1, token_store: TokenStore | None = None):
         self._api = api
         self._country = country or "DE"
-        self._language: Optional[str] = None
+        self._language: str | None = None
         self._spin = spin
         self._api_level = api_level if api_level is not None else 0
         self._token_store = token_store or TokenStore()
         self._endpoints = AudiEndpoints(api, country=self._country, api_level=self._api_level)
         self._oauth = AudiOAuth(api, country)
 
-        self._state: Optional[OAuthState] = None
+        self._state: OAuthState | None = None
         self._restored_age_sec: int = 0  # age of cache-restored tokens (0 = fresh login)
 
         # Delegates (created after login)
-        self._client: Optional[AudiVehicleClient] = None
-        self._actions: Optional[AudiVehicleActions] = None
+        self._client: AudiVehicleClient | None = None
+        self._actions: AudiVehicleActions | None = None
 
     @property
     def client(self) -> AudiVehicleClient:
@@ -51,19 +55,19 @@ class AudiAuth:
     # --- Backwards-compat property proxies (read-only) ---
     # TODO: remove in a follow-up once external readers are gone.
     @property
-    def vw_token(self) -> Optional[dict]:
+    def vw_token(self) -> dict | None:
         return self._state.vw_token if self._state else None
 
     @property
-    def audi_token(self) -> Optional[dict]:
+    def audi_token(self) -> dict | None:
         return self._state.audi_token if self._state else None
 
     @property
-    def mbb_oauth_token(self) -> Optional[dict]:
+    def mbb_oauth_token(self) -> dict | None:
         return self._state.mbb_oauth_token if self._state else None
 
     @property
-    def xclient_id(self) -> Optional[str]:
+    def xclient_id(self) -> str | None:
         return self._state.xclient_id if self._state else None
 
     def _set_state(self, state: OAuthState) -> None:
@@ -106,7 +110,7 @@ class AudiAuth:
     async def get_stored_vehicle_data(self, vin: str) -> dict:
         return await self.client.get_stored_vehicle_data(vin)
 
-    async def get_stored_position(self, vin: str) -> Optional[dict]:
+    async def get_stored_position(self, vin: str) -> dict | None:
         return await self.client.get_stored_position(vin)
 
     async def get_tripdata(self, vin: str, kind: str) -> dict:

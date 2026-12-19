@@ -1,7 +1,7 @@
 """Vehicle state watcher — shared logic for CLI watch mode and API background polling."""
 
 import logging
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 from .vehicle import AudiVehicle
 
@@ -18,11 +18,11 @@ def diff_states(prev: dict, current: dict) -> dict[str, dict]:
         Dict of {field: {"old": ..., "new": ...}} for each changed field.
     """
     changes = {}
-    for key in current:
+    for key, value in current.items():
         if key in _IGNORED_KEYS:
             continue
-        if prev.get(key) != current.get(key):
-            changes[key] = {"old": prev.get(key, "?"), "new": current[key]}
+        if prev.get(key) != value:
+            changes[key] = {"old": prev.get(key, "?"), "new": value}
     return changes
 
 

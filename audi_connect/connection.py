@@ -1,7 +1,6 @@
 """Shared connection helpers for creating sessions and connecting to Audi Connect."""
 
 import ssl
-from typing import Optional
 
 import aiohttp
 import certifi
@@ -23,7 +22,7 @@ async def connect_and_get_vehicles(
     username: str,
     password: str,
     country: str = "DE",
-    spin: Optional[str] = None,
+    spin: str | None = None,
     api_level: int = 1,
     on_verification=None,
     *,

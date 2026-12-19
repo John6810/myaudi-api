@@ -2,7 +2,7 @@
 
 import logging
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from .utils import get_attr
 
@@ -18,7 +18,7 @@ class LockState(str, Enum):
     UNKNOWN = "0"
     LOCKED = "2"
     CLOSED = "3"
-    UNLOCKED = "3"
+    UNLOCKED = CLOSED
 
 
 class DoorState(str, Enum):
@@ -36,7 +36,7 @@ class WindowState(str, Enum):
 
 
 class VehicleDataResponse:
-    OLDAPI_MAPPING = {
+    OLDAPI_MAPPING: ClassVar[dict[str, str]] = {
         "frontRightLock": "LOCK_STATE_RIGHT_FRONT_DOOR",
         "frontRightOpen": "OPEN_STATE_RIGHT_FRONT_DOOR",
         "frontLeftLock": "LOCK_STATE_LEFT_FRONT_DOOR",
@@ -58,10 +58,10 @@ class VehicleDataResponse:
     }
 
     def __init__(self, data: dict):
-        self.data_fields: list["Field"] = []
+        self.data_fields: list[Field] = []
         self.states: list[dict] = []
-        self._fields_by_name: dict[str, "Field"] = {}
-        self._legacy_access_fields_by_name: dict[str, "Field"] = {}
+        self._fields_by_name: dict[str, Field] = {}
+        self._legacy_access_fields_by_name: dict[str, Field] = {}
         self._states_by_name: dict[str, dict] = {}
 
         # Range and fuel
@@ -127,7 +127,7 @@ class VehicleDataResponse:
     def get_field(self, name: str) -> Optional["Field"]:
         return self._fields_by_name.get(name)
 
-    def get_state(self, name: str) -> Optional[dict]:
+    def get_state(self, name: str) -> dict | None:
         return self._states_by_name.get(name)
 
     def get_legacy_access_field(self, name: str) -> Optional["Field"]:
@@ -154,7 +154,7 @@ class VehicleDataResponse:
                     "tsCarCaptured": ts,
                 }))
 
-    def _try_append_state(self, json_data: dict, name: str, ts_offset: int, loc: list[str]) -> Optional[dict]:
+    def _try_append_state(self, json_data: dict, name: str, ts_offset: int, loc: list[str]) -> dict | None:
         val = self._get_from_json(json_data, loc)
         if val is not None:
             ts_loc = loc[:ts_offset] + ["carCapturedTimestamp"]
@@ -262,9 +262,9 @@ class VehicleDataResponse:
 
 class Field:
     def __init__(self, data: dict):
-        self.name: Optional[str] = data.get("textId")
-        self.id: Optional[str] = data.get("id")
-        self.unit: Optional[str] = data.get("unit")
+        self.name: str | None = data.get("textId")
+        self.id: str | None = data.get("id")
+        self.unit: str | None = data.get("unit")
         self.value: Any = data.get("value")
         self.measure_time: Any = data.get("tsTssReceivedUtc") or data.get("tsCarCaptured")
         self.send_time: Any = data.get("tsCarSentUtc")
@@ -278,7 +278,7 @@ class Field:
 
 class TripDataResponse:
     @staticmethod
-    def _integer(value: Any) -> Optional[int]:
+    def _integer(value: Any) -> int | None:
         if isinstance(value, bool) or value is None:
             return None
         try:
@@ -287,7 +287,7 @@ class TripDataResponse:
             return None
 
     @staticmethod
-    def _consumption(value: Any) -> Optional[float]:
+    def _consumption(value: Any) -> float | None:
         from math import isfinite
 
         if isinstance(value, bool) or value is None:
@@ -309,7 +309,7 @@ class TripDataResponse:
         return cls(latest) if latest is not None else None
 
     def __init__(self, data: dict):
-        self.trip_id: Optional[str] = data.get("tripID")
+        self.trip_id: str | None = data.get("tripID")
         self.average_electric_consumption = self._consumption(
             data.get("averageElectricEngineConsumption")
         )

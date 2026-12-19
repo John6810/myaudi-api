@@ -128,10 +128,8 @@ class AudiVehicleActions:
             headers = self._get_vehicle_action_header("application/json", None)
             await self._api.request(
                 "POST",
-                "{home}/fs-car/bs/climatisation/v1/{type}/{country}/vehicles/{vin}/climater/actions".format(
-                    home=await self._endpoints.home_region(vin.upper()),
-                    type=self._type, country=self._country, vin=vin.upper(),
-                ),
+                f"{await self._endpoints.home_region(vin.upper())}"
+                f"/fs-car/bs/climatisation/v1/{self._type}/{self._country}/vehicles/{vin.upper()}/climater/actions",
                 headers=headers, data=data,
                 single_attempt=True,
             )
@@ -151,10 +149,8 @@ class AudiVehicleActions:
             headers = self._get_vehicle_action_header("application/json", None)
             await self._api.request(
                 "POST",
-                "{home}/fs-car/bs/climatisation/v1/{type}/{country}/vehicles/{vin}/climater/actions".format(
-                    home=await self._endpoints.home_region(vin.upper()),
-                    type=self._type, country=self._country, vin=vin.upper(),
-                ),
+                f"{await self._endpoints.home_region(vin.upper())}"
+                f"/fs-car/bs/climatisation/v1/{self._type}/{self._country}/vehicles/{vin.upper()}/climater/actions",
                 headers=headers, data=data,
                 single_attempt=True,
             )
@@ -202,10 +198,8 @@ class AudiVehicleActions:
         }
         body = await self._api.request(
             "GET",
-            "{home}/api/rolesrights/authorization/v2/vehicles/{vin}/services/{action}/security-pin-auth-requested".format(
-                home=await self._endpoints.home_region_setter(vin.upper()),
-                vin=vin.upper(), action=action,
-            ),
+            f"{await self._endpoints.home_region_setter(vin.upper())}"
+            f"/api/rolesrights/authorization/v2/vehicles/{vin.upper()}/services/{action}/security-pin-auth-requested",
             headers=headers, data=None,
         )
         sec_token = body["securityPinAuthInfo"]["securityToken"]
@@ -224,9 +218,8 @@ class AudiVehicleActions:
         headers["Content-Type"] = "application/json"
         body = await self._api.request(
             "POST",
-            "{home}/api/rolesrights/authorization/v2/security-pin-auth-completed".format(
-                home=await self._endpoints.home_region_setter(vin.upper())
-            ),
+            f"{await self._endpoints.home_region_setter(vin.upper())}"
+            "/api/rolesrights/authorization/v2/security-pin-auth-completed",
             headers=headers, data=json.dumps(data),
             single_attempt=True,
         )

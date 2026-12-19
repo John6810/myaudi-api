@@ -2,8 +2,7 @@
 
 import json
 import logging
-from datetime import timedelta, datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime, timedelta
 
 from aiohttp import ClientResponseError
 
@@ -109,7 +108,7 @@ class AudiVehicleClient:
             )
         )
 
-    async def get_stored_position(self, vin: str) -> Optional[dict]:
+    async def get_stored_position(self, vin: str) -> dict | None:
         """Fetch vehicle parking position."""
         self._api.use_token(self._bearer_token)
         try:
@@ -140,15 +139,13 @@ class AudiVehicleClient:
         td_reqdata = {
             "type": "list",
             "from": "1970-01-01T00:00:00Z",
-            "to": (datetime.now(timezone.utc) + timedelta(minutes=90)).strftime(
+            "to": (datetime.now(UTC) + timedelta(minutes=90)).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             ),
         }
         return await self._api.request(
             "GET",
-            "{home}/api/bs/tripstatistics/v1/vehicles/{vin}/tripdata/{kind}".format(
-                home=await self._endpoints.home_region_setter(vin.upper()),
-                vin=vin.upper(), kind=kind,
-            ),
+            f"{await self._endpoints.home_region_setter(vin.upper())}"
+            f"/api/bs/tripstatistics/v1/vehicles/{vin.upper()}/tripdata/{kind}",
             None, params=td_reqdata, headers=headers,
         )

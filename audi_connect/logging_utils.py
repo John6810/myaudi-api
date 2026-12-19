@@ -31,7 +31,7 @@ _PRIVATE = re.compile(
     r"""client_secret|code_verifier|X-API-Key|X-Audi-Signature)['"]?\s*[:=]\s*)"""
     r"""(?:\[[^\]]*\]|\([^)]*\)|"[^"]*"|'[^']*'|[^\s,}]+)"""
 )
-_VIN = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.I)
+_VIN = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
 
 
 def redact(value: Any) -> Any:

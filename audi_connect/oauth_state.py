@@ -1,6 +1,6 @@
 """Immutable OAuth state — all tokens and endpoints needed to run as an authenticated user."""
 
-from dataclasses import dataclass, asdict, replace
+from dataclasses import asdict, dataclass, replace
 
 
 @dataclass(frozen=True)

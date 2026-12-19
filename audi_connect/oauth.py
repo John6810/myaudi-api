@@ -244,7 +244,7 @@ class AudiOAuth:
         submit_data = self._get_hidden_html_input_form_data(idk_rsptxt, {"email": user})
         submit_url = self._get_post_url(idk_rsptxt, authorization_endpoint)
 
-        email_rsp, email_rsptxt = await self._api.request(
+        _, email_rsptxt = await self._api.request(
             "POST", submit_url, submit_data,
             headers=headers, cookies=idk_rsp.cookies,
             allow_redirects=True, rsp_wtxt=True,
@@ -263,7 +263,7 @@ class AudiOAuth:
             )
             submit_url = self._get_post_url(email_rsptxt, submit_url)
 
-        pw_rsp, pw_rsptxt = await self._api.request(
+        pw_rsp, _ = await self._api.request(
             "POST", submit_url, submit_data,
             headers=headers, cookies=idk_rsp.cookies,
             allow_redirects=False, rsp_wtxt=True,

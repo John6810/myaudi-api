@@ -482,13 +482,12 @@ async def _send_webhook(payload: dict) -> None:
         sig = hmac.new(WEBHOOK_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
         headers["X-Audi-Signature"] = f"sha256={sig}"
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                WEBHOOK_URL, data=body, headers=headers, allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning("Webhook returned HTTP %d", resp.status)
+        async with aiohttp.ClientSession() as session, session.post(
+            WEBHOOK_URL, data=body, headers=headers, allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            if resp.status >= 300:
+                log.warning("Webhook returned HTTP %d", resp.status)
     except Exception as e:
         log.warning("Webhook failed: %s", type(e).__name__)
 
