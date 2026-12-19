@@ -1,5 +1,6 @@
 """Offline release gates: parse workflow data, never invoke publishing commands."""
 
+import json
 import re
 import subprocess
 import sys
@@ -12,13 +13,53 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text())["jobs"]["candidate"]
 
 
-@pytest.mark.parametrize("filename", ["build.yml", "image-check.yml", "p19-build-offline.yml", "promote-prod.yml"])
+@pytest.mark.parametrize("filename", ["build.yml", "ci.yml", "image-check.yml", "p19-build-offline.yml", "promote-prod.yml"])
 def test_actions_are_pinned_to_full_revisions(filename):
     pipeline = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
     for job in pipeline["jobs"].values():
+        if "uses" in job:
+            assert filename == "build.yml" and job == {"uses": "./.github/workflows/ci.yml"}
+            continue
         for step in job["steps"]:
             if "uses" in step:
                 assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"])
+
+
+def test_required_checks_match_read_only_jobs():
+    policy = json.loads((ROOT / ".github/required-checks.json").read_text())
+    assert policy["strict"] is True
+    expected = {"python-offline", "locked-dependencies", "image"}
+    assert {check["context"] for check in policy["checks"]} == expected
+    assert all(check["app_id"] == 15368 for check in policy["checks"])
+    names = []
+    for filename in ("ci.yml", "image-check.yml"):
+        source = (ROOT / ".github/workflows" / filename).read_text()
+        workflow = yaml.load(source, Loader=yaml.BaseLoader)
+        assert workflow["on"]["pull_request"] == {"branches": ["main"]}
+        assert workflow["on"]["merge_group"] == {"types": ["checks_requested"]}
+        assert workflow["permissions"] == {"contents": "read"}
+        assert "secrets." not in source and "continue-on-error" not in source
+        for key, job in workflow["jobs"].items():
+            assert not {"environment", "permissions", "if"}.intersection(job)
+            names.append(job.get("name", key))
+    assert sorted(names) == sorted(expected)
+
+
+def test_ci_checks_the_complete_lock_and_runs_pytest_offline():
+    source = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "pip_audit --strict --disable-pip --require-hashes -r requirements.lock" in source
+    assert "--ignore-vuln" not in source
+    assert source.index("--network none") < source.index("python -m pytest")
+    assert "--cov-fail-under=90" in source and "-W error" in source
+
+
+def test_dev_reuses_isolated_ci_and_preserves_audited_versions():
+    workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+    assert "workflow_call" in workflow["on"]
+    build = workflow["jobs"]["tests"]["steps"][1]["run"]
+    assert build.index("--require-hashes -r requirements.lock") < build.index("pip freeze")
+    assert "pip freeze --all > /tmp/runtime.txt" in build
+    assert "-c /tmp/runtime.txt -r requirements-dev.txt" in build
 
 
 def test_p19_archive_is_manual_private_and_never_promotes():
@@ -48,7 +89,7 @@ def test_p19_archive_is_manual_private_and_never_promotes():
 def test_dev_cannot_deploy():
     source = (ROOT / ".github/workflows/build.yml").read_text()
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
-    assert workflow["on"] == {"push": {"branches": ["main"]}, "pull_request": {"branches": ["main"]}}
+    assert workflow["on"] == {"push": {"branches": ["main"]}}
     assert workflow["permissions"] == {"contents": "read"}
     assert set(workflow["jobs"]) == {"test", "candidate"}
     assert " ".join(BUILD["if"].split()) == (
@@ -59,7 +100,8 @@ def test_dev_cannot_deploy():
     assert BUILD["environment"] == "development"
     assert BUILD["needs"] == "test"
     test = workflow["jobs"]["test"]
-    assert "secrets." not in str(test) and "permissions" not in test
+    assert test == {"uses": "./.github/workflows/ci.yml"}
+    assert "pytest" not in source
     for forbidden in ("GITOPS_PAT", "git push", "kubectl", "argocd-apps", ":latest", "production"):
         assert forbidden not in source
 

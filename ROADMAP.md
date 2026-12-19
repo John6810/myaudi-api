@@ -29,7 +29,7 @@ Suivi des avertissements de test : le mock de résolution régionale respecte le
 - [x] **P1.8 — Home Assistant.** Inverser la flotte simulée ; respecter le véhicule configuré et ne pas annoncer un verrouillage si coffre déverrouillé ou état inconnu. Sélection configurée, sortie JSON seule et états à trois valeurs, doublons compris. 541 tests validés avec `-W error`.
 - [ ] **P1.9 — Docker et publication.** Tester l’import et la persistance fictive sous l’UID de production ; aucune promotion hors branche autorisée, une seule réplique.
 
-  Réintégration isolée après stabilisation : les tests Windows vérifient la persistance fictive entre processus et le refus des manifestes non conformes. Publication réservée aux pushes sur main ; PR et lancement manuel de contrôle sans publication. En attente de preuve sous Docker Linux (UID 1000, répertoire 0700, fichier 0600 sur volume jetable), du manifeste GitOps réel et des protections GitHub. [Procédure et limites](docs/deployment.md). Ne pas valider P1.9 sur la seule simulation.
+  Migration DEV/PROD (PR #64) : contrôles Python hors réseau, audit du verrou et image sans publication sur PR. Candidat DEV réservé aux pushes sur main avec activation explicite ; proposition GitOps séparée sur approbation manuelle. Publication DEV et promotion PROD désactivées. [Contrôles obligatoires proposés](docs/dependabot-pr64.md) à confirmer sur GitHub. Validation Linux de la nouvelle image, isolation effective et vérification du stockage toujours requises. [Procédure et limites](docs/homelab-p19.md).
 
 ## P2 — Améliorations
 

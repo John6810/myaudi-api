@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_pr_image_cannot_publish():
     pipeline = yaml.load((ROOT / ".github/workflows/image-check.yml").read_text(), Loader=yaml.BaseLoader)
-    assert set(pipeline["on"]) == {"pull_request", "workflow_dispatch"}
+    assert set(pipeline["on"]) == {"pull_request", "merge_group", "workflow_dispatch"}
     assert pipeline["permissions"] == {"contents": "read"}
     assert set(pipeline["jobs"]) == {"image"}
     steps = pipeline["jobs"]["image"]["steps"]
@@ -45,3 +45,8 @@ def test_runtime_dependencies_are_pinned_hashed_and_compatible():
         if line.strip() and not line.startswith("#"):
             direct = Requirement(line)
             assert versions[direct.name.lower()] in direct.specifier
+            if direct.name.lower() == "aiohttp":
+                assert "3.14.5" in direct.specifier
+                assert "3.14.4" not in direct.specifier
+                assert "3.14.3" not in direct.specifier
+                assert "3.13.5" not in direct.specifier

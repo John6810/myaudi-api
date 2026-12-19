@@ -1,6 +1,6 @@
 # P1.9 dans VS Code
 
-Ouvrir le dossier du worktree `myaudi-api-p19` sur la branche `validation/p1.9`. Les changements sont locaux. Ne pas réappliquer le stash. Garder les accès SSH et Kubernetes hors du dépôt et du chat.
+Ouvrir le dossier du worktree `myaudi-api-p19` sur la branche `migration/codex-dev-prod-p19` (PR #64). Vérifier les changements locaux avant tout rendu. Ne pas réappliquer le stash. Garder les accès SSH et Kubernetes hors du dépôt et du chat.
 
 ## Préparation locale uniquement
 

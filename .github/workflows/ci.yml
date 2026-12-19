@@ -1,0 +1,70 @@
+name: PR validation
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    name: locked-dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Audit every production pin, including pre-existing advisories
+        run: |
+          python -m pip install 'pip-audit==2.10.1'
+          python -m pip_audit --strict --disable-pip --require-hashes -r requirements.lock
+
+  tests:
+    name: python-offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Prepare Python 3.12 dependencies without application code
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/test-deps"
+          cp requirements.txt requirements-dev.txt requirements.lock "$RUNNER_TEMP/test-deps/"
+          docker build --load -t myaudi-tests:ci -f - "$RUNNER_TEMP/test-deps" <<'DOCKER'
+          FROM python:3.12-slim
+          COPY requirements* /deps/
+          WORKDIR /deps
+          RUN python -m pip install --only-binary=:all: --require-hashes -r requirements.lock
+          RUN python -m pip freeze --all > /tmp/runtime.txt
+          RUN python -m pip install --only-binary=:all: -c /tmp/runtime.txt -r requirements-dev.txt
+          DOCKER
+      - name: Check dependencies, critical lint and coverage with networking disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            --tmpfs /tmp:size=256m -e HOME=/tmp -e COVERAGE_FILE=/tmp/.coverage \
+            -e PYTHONDONTWRITEBYTECODE=1 -e PYTHON_DOTENV_DISABLED=1 \
+            -v "$PWD:/src:ro" -w /src \
+            myaudi-tests:ci sh -ec '
+              python -m pip check
+              python -m ruff check --no-cache --select E9,F63,F7,F82 audi_connect main.py server.py ha_sensor.py scripts tests
+              python -m pytest -p no:cacheprovider -W error -q --tb=short tests/ \
+                --cov=audi_connect --cov=main --cov=server --cov-precision=2 --cov-fail-under=90
+            '

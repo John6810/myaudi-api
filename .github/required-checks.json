@@ -1,0 +1,8 @@
+{
+  "strict": true,
+  "checks": [
+    {"context": "python-offline", "app_id": 15368},
+    {"context": "locked-dependencies", "app_id": 15368},
+    {"context": "image", "app_id": 15368}
+  ]
+}
