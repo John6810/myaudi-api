@@ -109,13 +109,14 @@ class AudiVehicle:
     async def _fetch_trip(self, kind: str) -> None:
         try:
             trip_data = await self._auth.get_tripdata(self.vin, kind)
-            trip_list = trip_data.get("tripDataList", {}).get("tripData", [])
-            td_sorted = sorted(trip_list, key=lambda k: k.get("overallMileage", 0), reverse=True)
-            if td_sorted:
+            container = trip_data.get("tripDataList") if isinstance(trip_data, dict) else None
+            entries = container.get("tripData") if isinstance(container, dict) else None
+            trip = TripDataResponse.latest(entries) if isinstance(entries, list) else None
+            if trip is not None:
                 if kind == "shortTerm":
-                    self._trip_shortterm = TripDataResponse(td_sorted[0])
+                    self._trip_shortterm = trip
                 else:
-                    self._trip_longterm = TripDataResponse(td_sorted[0])
+                    self._trip_longterm = trip
         except Exception as e:
             _LOGGER.debug("Failed to get %s trip data: %s", kind, type(e).__name__)
 

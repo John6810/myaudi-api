@@ -99,7 +99,7 @@ The Home Assistant sensor, server goodnight check, and action-confirmation logic
 - Rate limit: 30/min.
 - Query: `?vin=<VIN>` (optional).
 - Returns: `{"vehicles": [brief]}` — `brief` is `AudiVehicle.get_brief()` (locked, position, range, battery/fuel).
-- `brief["locked"]` is a **legacy combined value** retained for compatibility. Despite its name, it can be `Open`, `Closed`, or `Locked`; use `/status` and its structured `access` object when lock and closure state must be distinguished.
+- `brief["locked"]` is a **legacy combined value** retained for compatibility. It can be `Open`, `Closed`, or `Locked`. Missing access data can also yield `Locked`; this is not confirmation. Use `/status` and its structured `access.state` (`unknown` when evidence is insufficient).
 
 ### `GET /position`
 

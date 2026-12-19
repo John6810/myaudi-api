@@ -80,7 +80,7 @@ The table below covers `audi_connect/`. Public symbols are those re-exported by 
 | `audi_connect/endpoints.py` | CARIAD URLs and shared MBB discovery per normalized VIN. Reads and actions share one lookup; transient fallback is not cached. | `AudiEndpoints`, `cariad_url` |
 | `audi_connect/vehicle.py` | `AudiVehicle` — domain object with properties (range, doors, climate, etc.) and idempotent-only retry on actions. | `AudiVehicle`, `MIN_/MAX_*` constants |
 | `audi_connect/watcher.py` | Shared poll + state-diff logic used by both CLI watch and API background watcher. | `diff_states`, `check_vehicles` |
-| `audi_connect/models.py` | Response parsing. `VehicleDataResponse` indexes fields/states by name for O(1) lookup. | `VehicleDataResponse`, `TripDataResponse`, `LockState`, `DoorState`, `WindowState` |
+| `audi_connect/models.py` | Partial responses keep valid measurements. Malformed access entries and invalid trip numbers are treated as unknown; trips are ordered by numeric mileage. `VehicleDataResponse` indexes fields/states by name for O(1) lookup. | `VehicleDataResponse`, `TripDataResponse`, `LockState`, `DoorState`, `WindowState` |
 | `audi_connect/token_store.py` | Filesystem persistence of `OAuthState` (`~/.audi_connect_tokens.json`, 1h TTL, 0o600 on Unix). | `TokenStore` |
 | `audi_connect/connection.py` | `create_session()` (SSL via certifi) + `connect_and_get_vehicles()` shortcut for one-shot CLI flows. | `create_session`, `connect_and_get_vehicles` |
 | `audi_connect/logging_utils.py` | `RedactingFilter` masks bearer tokens, OAuth JSON, X-QMAuth, emails from log records. | `redact`, `RedactingFilter` |
