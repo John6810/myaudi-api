@@ -77,3 +77,24 @@ def test_health_endpoint_remains_public(client_with_key):
     response = client_with_key.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] in ("ok", "degraded")
+
+
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_health_never_discloses_fleet(client_with_key, monkeypatch, authenticated):
+    car = AudiVehicle(AsyncMock(), {"vin": "private-car", "nickname": "private-title"})
+    car.model = "private-model"
+    monkeypatch.setattr(api_module.client, "vehicles", [car])
+    monkeypatch.setattr(api_module.client, "authenticated", authenticated)
+    for headers in ({}, {"X-API-Key": "test-key"}):
+        response = client_with_key.get("/health", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == ("ok" if authenticated else "degraded")
+        assert data["authenticated"] is authenticated
+        assert data["vehicles"] == []
+        assert "private-" not in response.text
+        assert {"cache_ttl", "cache_age", "timestamp"} <= data.keys()
+    api_module.client.ensure_auth.assert_not_awaited()
+    assert client_with_key.get("/vehicles").status_code == 401
+    protected = client_with_key.get("/vehicles", headers={"X-API-Key": "test-key"})
+    assert protected.json()["vehicles"][0]["vin"] == car.vin

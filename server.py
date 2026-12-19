@@ -670,7 +670,7 @@ async def health(request: Request):
     return {
         "status": "ok" if client.authenticated else "degraded",
         "authenticated": client.authenticated,
-        "vehicles": [{"vin": v.vin, "model": v.model, "title": v.title} for v in client.vehicles],
+        "vehicles": [],  # Compatibility only; fleet details require GET /vehicles.
         "cache_ttl": DATA_CACHE_TTL,
         "cache_age": client.cache_age,
         "timestamp": datetime.now(TZ).isoformat(),

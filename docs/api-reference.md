@@ -8,13 +8,15 @@ The server reads configuration from its process environment. For local use, inje
 
 **Authentication**: every endpoint except `/health`, `/ready`, `/metrics` requires the `X-API-Key` header to match `AUDI_API_KEY`. See the [Authentication](#authentication-for-rest-api) section below.
 
-**Rate limiting**: per-IP via slowapi. `429 Too Many Requests` past the limit. `/health` allows 60/min; `/ready` and `/metrics` are not rate-limited. Restrict network access to probes: the public health response includes vehicle identifiers and names.
+**Rate limiting**: per-IP via slowapi. `429 Too Many Requests` past the limit. `/health` allows 60/min; `/ready` and `/metrics` are not rate-limited. The public health probe does not disclose fleet details, even when supplied with a key.
 
 ### `GET /health`
 
+The deprecated `vehicles` field is always an empty array, not a fleet count. Use authenticated `GET /vehicles` for inventory.
+
 - Auth: public.
 - Rate limit: 60/min.
-- Returns: `{"status": "ok" | "degraded", "authenticated": bool, "vehicles": [{"vin", "model", "title"}], "cache_ttl": int, "cache_age": int|null, "timestamp": iso8601}`.
+- Returns: `{"status": "ok" | "degraded", "authenticated": bool, "vehicles": [], "cache_ttl": int, "cache_age": int|null, "timestamp": iso8601}`.
 - `status` is `"ok"` when authenticated to Audi, `"degraded"` otherwise. Within the rate limit the endpoint returns 200 — kubelet liveness must not kill the pod just because Audi is down.
 
 ```bash

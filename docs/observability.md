@@ -29,7 +29,7 @@ Defined in `server.py` (lines 164–186):
 
 | Endpoint | Semantics |
 |---|---|
-| `GET /health` | Liveness. Returns 200 with `{"status": "ok"\|"degraded", "authenticated": bool, "vehicles": [...], "cache_ttl": int, "cache_age": int\|null, "timestamp": iso8601}`. **Always 200** while the process is alive — Audi being unreachable is `degraded`, not unhealthy. Kubelet must use this for `livenessProbe`. |
+| `GET /health` | Liveness. Returns 200 with `{"status": "ok"\|"degraded", "authenticated": bool, "vehicles": [], "cache_ttl": int, "cache_age": int\|null, "timestamp": iso8601}`. The legacy array is always empty; inventory requires authenticated `/vehicles`. **200** within the 60/min limit while the process is alive — Audi being unreachable is `degraded`, not unhealthy. Kubelet must use this for `livenessProbe`. |
 | `GET /ready` | Readiness. **503** with `{"detail": "Not authenticated to Audi Connect"}` until the first successful `ensure_auth()` populates the auth context. Kubelet uses this for `readinessProbe` so traffic is held off the pod until OAuth has completed. |
 
 ## Request-ID middleware
