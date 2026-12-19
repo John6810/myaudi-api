@@ -1,6 +1,16 @@
 # Regional OAuth sign-in
 
-The client uses market configuration and OpenID discovery (steps 1–3) for both sign-in methods. [Region selection](../audi_connect/oauth.py) uses the password flow for US, CA and CN. All other markets, including Europe, use device authorization (RFC 8628). Both paths converge at step 10. The CLI and server still require username and password configuration for startup.
+## Interactive Auth0 sign-in for Europe and Canada
+
+Only run `python main.py -c BE login` when live access is intended. Replace BE with your country. Use a private terminal on the browser host. The CLI obtains market configuration, prepares a PKCE challenge and opens the browser. The callback at `http://localhost:8080/myaudi-callback` checks the state and accepts one code within ten minutes. The CLI exchanges it once and saves the session atomically before fetching the vehicle list. An inventory failure can therefore occur after a successful sign-in. Check the session before retrying.
+
+Use `--no-browser` to show the private link in an interactive terminal or `--bind-loopback ::1` for IPv6. The default listener uses 127.0.0.1. Never forward the port or share URLs. The optional `--read-once` requests vehicle status for one vehicle after login. Select it with `--vin` before the subcommand when needed.
+
+The CLI stores the session under `~/.audi_connect_tokens.json`. Without username/password, supported markets require that saved Auth0 session for ordinary commands. Set `AUDI_AUTH0_ONLY=1` to enforce the same rule with legacy credentials present. Server startup never launches the interactive receiver. Keep the server volume separate from local tests and avoid simultaneous writers.
+
+## Legacy flows
+
+The legacy password and device paths use market configuration and OpenID discovery. [Region selection](../audi_connect/oauth.py) uses the password path for US, CA and CN and the device grant elsewhere. These paths converge at step 10. A legacy device grant may be refused even with valid credentials.
 
 ## Device authorization (Europe)
 

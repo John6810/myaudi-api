@@ -17,6 +17,7 @@ from aiohttp import ClientError
 from dotenv import load_dotenv
 
 from audi_connect.actions import validate_climate_precision
+from audi_connect.auth0 import uses_auth0
 from audi_connect.connection import connect_and_get_vehicles, create_session
 from audi_connect.exceptions import (
     AudiConnectError,
@@ -94,6 +95,7 @@ async def for_each_vehicle(args, callback, *, single=False):
         _, vehicles = await connect_and_get_vehicles(
             session, args.username, args.password, args.country, args.spin, args.api_level,
             on_verification=_print_device_verification,
+            auth0_only=getattr(args, "auth0_only", False),
         )
         target_vin = _resolve_vin(args)
         selected = [
@@ -107,6 +109,42 @@ async def for_each_vehicle(args, callback, *, single=False):
                 raise VehicleNotFoundError("Select exactly one vehicle with --vin or AUDI_DEFAULT_VIN.")
         for vehicle in selected:
             await callback(vehicle, args)
+
+
+async def cmd_login(args):
+    """Explicit interactive Auth0 setup; the API server never starts this itself."""
+    from audi_connect.api import AudiAPI
+    from audi_connect.auth import AudiAuth
+    from audi_connect.browser_login import browser_login
+
+    def show_url(url):
+        if args.no_browser or not webbrowser.open(url):
+            print("Open this private URL locally. Never share it or the callback.", flush=True)
+            print(url, flush=True)
+
+    if not sys.stdout.isatty():
+        raise AuthenticationError("Use an interactive terminal for browser login.")
+    async with create_session() as session:
+        auth = AudiAuth(AudiAPI(session), args.country.upper(), spin=args.spin, api_level=args.api_level)
+        vehicles = await browser_login(auth, show_url, bind_host=args.bind_loopback)
+        print(f'Browser login complete; credentials saved. Vehicles: {len(vehicles)}.', flush=True)
+        if args.read_once:
+            selected = [v for v in vehicles if not _resolve_vin(args) or v['vin'].upper() == _resolve_vin(args).upper()]
+            if len(selected) != 1:
+                raise AuthenticationError('Select exactly one vehicle with --vin for the one-shot read.')
+            data = await auth.get_stored_vehicle_data(selected[0]['vin'])
+            # Only known section names; no VIN, GPS, bearer or raw server body.
+            sections = [key for key in ('access', 'charging', 'measurements', 'climatisation')
+                        if isinstance(data, dict) and isinstance(data.get(key), dict)
+                        and any(isinstance(block, dict) and isinstance(block.get('value'), dict)
+                                and block['value'] for block in data[key].values())]
+            if not sections:
+                raise AudiConnectError('Status response contained no usable vehicle sections.')
+            print('Read-only status received: ' + ', '.join(sections), flush=True)
+            from audi_connect.utils import get_attr
+            soc = get_attr(data, 'charging.batteryStatus.value.currentSOC_pct')
+            if isinstance(soc, (int, float)) and not isinstance(soc, bool) and 0 <= soc <= 100:
+                print(f'Battery: {soc}%.', flush=True)
 
 
 async def cmd_status(args):
@@ -252,6 +290,7 @@ async def _watch_cycle(session, args, auth, vehicles, prev_states, **callbacks):
         return await connect_and_get_vehicles(
             session, args.username, args.password, args.country, args.spin, args.api_level,
             on_verification=_print_device_verification, use_cache=use_cache,
+            auth0_only=getattr(args, "auth0_only", False),
         )
 
     try:
@@ -261,6 +300,8 @@ async def _watch_cycle(session, args, auth, vehicles, prev_states, **callbacks):
         try:
             ready = await auth.refresh_for_watch()
         except RefreshTokenRejected:
+            if getattr(args, "auth0_only", False):
+                raise AuthenticationError("Browser sign-in required") from None
             # The issuer explicitly rejected the grant and AudiAuth cleared it.
             ready = False
         if not ready:
@@ -399,6 +440,7 @@ def main():
         epilog="""
 Examples:
   python main.py setup                      # Interactive setup
+  python main.py -c BE login                # Local browser sign-in
   python main.py status --brief             # Quick status (locked, position, range)
   python main.py status                     # Full vehicle status
   python main.py position --open-maps       # Show position and open in browser
@@ -434,6 +476,12 @@ Environment variables (or .env file):
     # Setup
     subparsers.add_parser("setup", parents=[shared], help="Interactive setup — create .env file")
 
+    login_parser = subparsers.add_parser("login", parents=[shared], help="EU/Canada browser sign-in on localhost:8080")
+    login_parser.add_argument("--no-browser", action="store_true", help="Print the login link without opening the default browser")
+    login_parser.add_argument("--read-once", action="store_true", help="Read vehicle status once after login (no commands)")
+    login_parser.add_argument("--bind-loopback", choices=["localhost", "127.0.0.1", "::1"], default="localhost",
+                              help="Callback listener address; redirect remains localhost:8080")
+
     # Status
     status_parser = subparsers.add_parser("status", parents=[shared], help="Show vehicle status")
     status_parser.add_argument("--brief", action="store_true", help="Show only essentials (locked, position, range)")
@@ -464,7 +512,7 @@ Environment variables (or .env file):
 
     args = parser.parse_args()
 
-    log_level = logging.DEBUG if args.verbose else logging.WARNING
+    log_level = logging.DEBUG if args.verbose and args.command != "login" else logging.WARNING
     logging.basicConfig(level=log_level, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
     from audi_connect.logging_utils import RedactingFilter
@@ -486,12 +534,15 @@ Environment variables (or .env file):
         cmd_setup(args)
         return
 
-    if not args.username or not args.password:
+    missing_credentials = not args.username or not args.password
+    args.auth0_only = os.getenv("AUDI_AUTH0_ONLY") == "1" or (missing_credentials and uses_auth0(args.country))
+    if args.command != "login" and missing_credentials and not args.auth0_only:
         print("Error: Username and password are required.")
         print("Run 'python main.py setup' to create a .env file, or use --username/--password.")
         sys.exit(1)
 
     commands = {
+        "login": cmd_login,
         "status": cmd_status,
         "position": cmd_position,
         "lock": cmd_lock,
@@ -510,7 +561,12 @@ Environment variables (or .env file):
         except KeyboardInterrupt:
             print("\nStopped.")
         except Exception as e:
-            print(f"\n{_format_error(e, include_details=False)}")
+            if args.command == "login":
+                print("Browser sign-in or inventory check failed. Use a private terminal and check localhost:8080. No automatic retry.")
+            elif args.auth0_only and isinstance(e, (AuthenticationError, RefreshTokenRejected)):
+                print("Auth0 session or vehicle inventory unavailable. Check the session before using 'python main.py login'.")
+            else:
+                print(f"\n{_format_error(e, include_details=False)}")
             sys.exit(1)
     else:
         parser.print_help()

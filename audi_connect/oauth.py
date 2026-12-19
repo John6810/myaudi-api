@@ -111,7 +111,7 @@ class AudiOAuth:
 
     # --- Main login flow ---
 
-    async def _fetch_login_config(self) -> dict:
+    async def _fetch_login_config(self, *, discover_oidc: bool = True) -> dict:
         """Steps 1-3: market config, dynamic config, OpenID discovery.
 
         Shared by both the password and device-code login paths. Returns the
@@ -148,6 +148,9 @@ class AudiOAuth:
         client_id = "09b6cbec-cd19-4589-82fd-363dfa8c24da@apps_vw-dilab_com"
         if "idkClientIDAndroidLive" in marketcfg_json:
             client_id = marketcfg_json["idkClientIDAndroidLive"]
+
+        if not discover_oidc:
+            return {"client_id": client_id, "language": language}
 
         authorization_server_base_url = self._get_cariad_url("/login/v1/audi")
         if "authorizationServerBaseURLLive" in marketcfg_json:

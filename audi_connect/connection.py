@@ -28,6 +28,7 @@ async def connect_and_get_vehicles(
     *,
     quiet: bool = False,
     use_cache: bool = True,
+    auth0_only: bool = False,
 ) -> tuple[AudiAuth, list[AudiVehicle]]:
     """Authenticate to Audi Connect and return (auth, vehicles).
 
@@ -41,7 +42,10 @@ async def connect_and_get_vehicles(
 
     if not quiet:
         print("Connecting to Audi Connect...")
-    vehicle_list = await auth.login(username, password, on_verification=on_verification, use_cache=use_cache)
+    vehicle_list = await auth.login(
+        username, password, on_verification=on_verification, use_cache=use_cache,
+        auth0_only=auth0_only,
+    )
     if not quiet:
         print("Connected!\n")
         print(f"{len(vehicle_list)} vehicle(s) found\n")

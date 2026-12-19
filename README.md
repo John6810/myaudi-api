@@ -44,11 +44,11 @@ In-depth technical reference is in [`docs/`](docs/README.md):
 git clone https://github.com/John6810/myaudi-api.git
 cd myaudi-api
 pip install -r requirements.txt
-python main.py setup          # Interactive — creates .env file
-python main.py status --brief # Quick check
+python main.py -c BE login          # Interactive Auth0 sign-in for Belgium
+python main.py -c BE status --brief # Separate live read using the saved session
 ```
 
-For European accounts, the first sign-in requires browser approval. Open the private link shown by the CLI and approve before it expires. The service uses a saved refresh credential on subsequent runs. See [regional authentication](docs/oauth-flow.md).
+Use your own country code. Both commands contact the provider. Run them only when live access is intended. For Europe and Canada, use a private terminal and a browser on the same computer. Never share the sign-in or callback link. See [regional authentication](docs/oauth-flow.md) for alternatives and session storage.
 
 ## CLI Usage
 

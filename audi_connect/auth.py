@@ -5,7 +5,7 @@ import time
 
 from .actions import AudiVehicleActions
 from .api import AudiAPI
-from .auth0 import AudiAuth0
+from .auth0 import AudiAuth0, BrowserChallenge
 from .client import AudiVehicleClient
 from .endpoints import AudiEndpoints
 from .exceptions import (
@@ -237,6 +237,18 @@ class AudiAuth:
     def token_age_seconds(self) -> int:
         """Include time spent in the cache until a fresh token set is adopted."""
         return self._restored_age_sec + int(time.monotonic() - self._state_adopted_at)
+
+    async def prepare_browser_login(self) -> BrowserChallenge:
+        """Explicit local CLI sign-in only. Never used by server startup."""
+        return await AudiAuth0(self._api, self._country).prepare()
+
+    async def finish_browser_login(self, challenge: BrowserChallenge, code: str) -> list[dict]:
+        state = await AudiAuth0(self._api, self._country).exchange(challenge, code)
+        # Keep the new session even when vehicle discovery fails.
+        self._token_store.save(state)
+        self._set_state(state)
+        self._build_delegates()
+        return await self.client.get_vehicle_list()
 
     async def refresh_for_watch(self) -> bool:
         """Return whether the next CLI poll has a usable authentication context."""
