@@ -13,6 +13,8 @@ from audi_connect.api import AudiAPI
 from audi_connect.exceptions import RefreshTokenRejected, TokenRefreshError
 from audi_connect.oauth import AudiOAuth
 
+pytestmark = pytest.mark.usefixtures("mock_response_writer")
+
 
 URLS = (
     "https://mbb.example.com/mobile/oauth2/v1/token",

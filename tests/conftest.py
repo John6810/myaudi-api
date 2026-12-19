@@ -3,8 +3,21 @@
 import os
 import socket
 import tempfile
+from functools import partial
+from inspect import signature
+from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture
+def mock_response_writer(monkeypatch):
+    """aioresponses 0.7.9 omits the stream writer required by aiohttp 3.14."""
+    from aioresponses import core
+
+    if "stream_writer" in signature(core.ClientResponse).parameters:
+        response = partial(core.ClientResponse, stream_writer=SimpleNamespace(output_size=0))
+        monkeypatch.setattr(core, "ClientResponse", response)
 
 
 def pytest_configure(config):

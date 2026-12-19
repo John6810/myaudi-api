@@ -21,6 +21,8 @@ from audi_connect.endpoints import AudiEndpoints
 from audi_connect.exceptions import AccessTokenRejected, AuthenticationError, RequestTimeoutError
 from audi_connect.vehicle import AudiVehicle
 
+pytestmark = pytest.mark.usefixtures("mock_response_writer")
+
 
 @pytest_asyncio.fixture
 async def session():
