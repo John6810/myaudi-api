@@ -67,7 +67,7 @@ class AudiVehicle:
         self._vehicle_data: Optional[VehicleDataResponse] = None
         self.status_available = False
         self._position: Optional[dict] = None
-        self._position_failed: bool = False
+        self._position_failed: bool = True  # No successful position request yet.
         self._trip_shortterm: Optional[TripDataResponse] = None
         self._trip_longterm: Optional[TripDataResponse] = None
 

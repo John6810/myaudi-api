@@ -268,6 +268,48 @@ async def test_legacy_start_timeout_is_not_replayed(actions, monkeypatch):
         assert len(mock.requests[("POST", URL(url))]) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [404, 401, 403, 429, 503, "timeout", "null", "malformed"])
+async def test_position_outcomes_reach_vehicle_and_rest(client, monkeypatch, case):
+    import server
+
+    auth = AsyncMock()
+    auth.get_stored_position = client.get_stored_position
+    auth.get_tripdata.return_value = {}
+    auth.get_stored_vehicle_data.return_value = {
+        "fuelStatus": {"rangeStatus": {"value": {"totalRange_km": 180, "carCapturedTimestamp": "t"}}}
+    }
+    car = AudiVehicle(auth, {"vin": "DEMO"})
+    backend = server.AudiClient()
+    backend.vehicles = [car]
+    backend.ensure_auth = AsyncMock(return_value=True)
+    monkeypatch.setattr(server, "client", backend)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    url = "https://emea.bff.cariad.digital/vehicle/v1/vehicles/DEMO/parkingposition"
+    with aioresponses() as mock:
+        mock.get(url, payload={"data": {"lat": 1, "lon": 2}})
+        await car.update()
+        assert car.position is not None
+        if case == "timeout":
+            mock.get(url, exception=TimeoutError(), repeat=True)
+        elif case == "null":
+            mock.get(url, body="null")
+        elif case == "malformed":
+            mock.get(url, payload={"data": None})
+        else:
+            mock.get(url, status=case)
+        result = await server.get_position.__wrapped__(None, vin=car.vin)
+    assert car.position is None
+    assert result["vehicles"][0]["is_moving"] is (case == 404)
+    assert "latitude" not in result["vehicles"][0]
+    assert car.get_brief()["position"] == ("Vehicle is moving" if case == 404 else "Unknown")
+    assert "maps" not in car.get_brief()
+
+
+def test_unqueried_vehicle_has_unknown_position():
+    assert AudiVehicle(AsyncMock(), {"vin": "DEMO"}).get_brief()["position"] == "Unknown"
+
+
 class TestAPIRetry:
     @pytest.mark.asyncio
     async def test_get_stops_after_three_timeouts(self, api, monkeypatch):

@@ -5,9 +5,11 @@ import logging
 from datetime import timedelta, datetime, timezone
 from typing import Optional
 
+from aiohttp import ClientResponseError
+
 from .api import AudiAPI
 from .endpoints import AudiEndpoints
-from .exceptions import AuthenticationError
+from .exceptions import AudiConnectError, AuthenticationError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -103,11 +105,17 @@ class AudiVehicleClient:
         """Fetch vehicle parking position."""
         self._api.use_token(self._bearer_token)
         try:
-            return await self._api.get(
+            result = await self._api.get(
                 self._endpoints.cariad_url_for_vin(vin, "parkingposition")
             )
-        except Exception:
-            return None
+        except ClientResponseError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        data = result.get("data", result) if isinstance(result, dict) else None
+        if not isinstance(data, dict) or data.get("lat") is None or data.get("lon") is None:
+            raise AudiConnectError("Invalid parking position response")
+        return result
 
     async def get_tripdata(self, vin: str, kind: str) -> dict:
         """Fetch trip statistics (short-term or long-term)."""

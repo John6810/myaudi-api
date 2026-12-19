@@ -103,6 +103,12 @@ The Home Assistant sensor, server goodnight check, and action-confirmation logic
 
 ### `GET /position`
 
+Only an upstream parking-position 404 is interpreted as movement (the existing
+convention, not a speed measurement). On timeout, other HTTP errors or a missing
+coordinate pair, coordinates are omitted, `is_moving` is false and the brief reports
+`Unknown`. The CLI reports an unavailable position. The low-level position
+client now propagates these failures instead of returning `None`.
+
 - Auth: `X-API-Key`.
 - Rate limit: 30/min.
 - Query: `?vin=<VIN>` (optional).
