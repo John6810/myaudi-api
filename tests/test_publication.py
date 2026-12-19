@@ -181,7 +181,7 @@ def candidate(image):
     }
     pod = {
         "containers": [container],
-        "volumes": [{"name": "state", "persistentVolumeClaim": {"claimName": "private"}}],
+        "volumes": [{"name": "state", "persistentVolumeClaim": {"claimName": "myaudi-api-tokens"}}],
     }
     return {"kind": "Deployment", "spec": {
         "replicas": 1, "strategy": {"type": "Recreate"}, "template": {"spec": pod},
@@ -234,14 +234,28 @@ def test_change_only_production_image(tmp_path, old):
     assert path.read_text() == text.replace(REPO + old, new)
 
 
-@pytest.mark.parametrize("risk", ["namespace", "container", "tag", "replicas", "repository", "duplicate"])
+@pytest.mark.parametrize("risk", [
+    "namespace", "container", "tag", "replicas", "repository", "duplicate",
+    "pod_group", "container_group", "init_group", "pod_group_container_uid", "wrong_claim",
+])
 def test_unsafe_promotion_does_not_write(tmp_path, risk):
     from scripts.propose_image import REPO, propose
 
     path = tmp_path / "deployment.yaml"
     data = candidate(("other/app" if risk == "repository" else REPO) + ":v1")
     data["metadata"] = {"name": "myaudi-api", "namespace": "dev" if risk == "namespace" else "myaudi-api"}
-    containers = data["spec"]["template"]["spec"]["containers"]
+    pod = data["spec"]["template"]["spec"]
+    containers = pod["containers"]
+    if risk in ("pod_group", "pod_group_container_uid"):
+        pod["securityContext"] = {"runAsGroup": 1000}
+    if risk == "pod_group_container_uid":
+        containers[0]["securityContext"] = {"runAsUser": 1000}
+    if risk == "container_group":
+        containers[0]["securityContext"] = {"runAsGroup": 1000}
+    if risk == "init_group":
+        pod["initContainers"] = [{"name": "init", "image": "example/init:v1", "securityContext": {"runAsGroup": 1000}}]
+    if risk == "wrong_claim":
+        pod["volumes"][0]["persistentVolumeClaim"]["claimName"] = "other"
     containers[0]["name"] = "other" if risk == "container" else "api"
     if risk == "replicas":
         data["spec"]["replicas"] = 2
@@ -252,3 +266,21 @@ def test_unsafe_promotion_does_not_write(tmp_path, risk):
     with pytest.raises(ValueError):
         propose(path, REPO + (":latest" if risk == "tag" else "@sha256:" + "b" * 64))
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("scope", ["pod", "container", "inherited", "fsGroup"])
+def test_compatible_group_settings(scope):
+    from scripts.check_deployment import check_manifest
+
+    data = candidate("example/app:new")
+    pod = data["spec"]["template"]["spec"]
+    app = pod["containers"][0]
+    if scope == "fsGroup":
+        pod["securityContext"] = {"runAsNonRoot": True, "fsGroup": 1000}
+    elif scope == "inherited":
+        pod["securityContext"] = {"runAsUser": 1000}
+        app["securityContext"] = {"runAsGroup": 1000}
+    else:
+        target = pod if scope == "pod" else app
+        target["securityContext"] = {"runAsUser": 1000, "runAsGroup": 1000}
+    assert check_manifest(data, "example/app:new")

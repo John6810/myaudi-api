@@ -101,6 +101,7 @@ TZ = ZoneInfo(os.getenv("TZ", "Europe/Paris"))
 
 # Re-authenticate every 45 minutes (tokens expire after ~1h)
 TOKEN_REFRESH_INTERVAL = 45 * 60
+AUTH_FAILURE_COOLDOWN = 15 * 60
 
 # Cache vehicle data to avoid hammering Audi's API (default: 4 hours)
 DATA_CACHE_TTL = int(os.getenv("AUDI_CACHE_TTL", "14400"))
@@ -230,6 +231,7 @@ class AudiClient:
         self.vehicles: list[AudiVehicle] = []
         self.authenticated = False
         self._auth_time = 0.0
+        self._auth_retry_after = 0.0
         self._auth_lock = asyncio.Lock()
         self._cache: dict[AudiVehicle, _CacheEntry] = {}
         self._update_lock = asyncio.Lock()
@@ -252,6 +254,9 @@ class AudiClient:
         async with self._auth_lock:
             if not self._needs_refresh():
                 return True
+            # Recheck inside the lock so queued requests share the same failure.
+            if monotonic() < self._auth_retry_after:
+                return False
             if self._auth is not None and self.authenticated:
                 elapsed = int(time.time() - self._auth_time)
                 try:
@@ -272,10 +277,14 @@ class AudiClient:
                     log.warning("Refresh grant rejected; starting a new session")
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
                 except Exception as exc:
+                    self._auth_retry_after = monotonic() + AUTH_FAILURE_COOLDOWN
                     log.warning("Refresh unavailable: %s", type(exc).__name__)
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
                     return False
-            return await self.login()
+            if await self.login():
+                return True
+            self._auth_retry_after = monotonic() + AUTH_FAILURE_COOLDOWN
+            return False
 
     async def login(self) -> bool:
         """Full authentication flow."""
@@ -418,6 +427,7 @@ class AudiClient:
     async def close(self) -> None:
         """Drop all state tied to the outgoing HTTP session."""
         session, self._session = self._session, None
+        self._auth_retry_after = 0.0
         self.authenticated = False
         self._auth = None
         self.vehicles.clear()

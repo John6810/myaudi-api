@@ -33,9 +33,12 @@ stateDiagram-v2
   discards the session and requests a new login. AZS uses a different grant.
   European accounts may need operator approval; US/CA/CN use the password flow.
 - A successful periodic refresh costs three requests and does not reload the
-  vehicle list. The service advances its timestamp only after success. On
-  temporary failure a protected request returns 503; the next request can
-  retry without clearing the stored credentials or prompting for consent.
+  vehicle list. The service advances its timestamp only after success.
+- After a temporary refresh failure or a failed login, the server waits
+  15 minutes before allowing another attempt. Protected requests return 503
+  immediately during that window. The watcher skips the cycle. Both share
+  one monotonic deadline in memory. The first request or watcher cycle after
+  the deadline retries. Restarting the process clears this cooldown.
 - The on-disk snapshot is replaced only once all three refresh responses are
   usable. Refresh POSTs are not replayed after a lost response. If the issuer
   already rotated a grant before a later step failed, the preserved snapshot

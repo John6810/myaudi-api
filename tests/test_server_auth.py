@@ -1,5 +1,6 @@
 """Tests for the AudiClient.ensure_auth refresh-first flow in server.py."""
 
+import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,7 +13,7 @@ from audi_connect.exceptions import RefreshTokenRejected, TokenRefreshError
 @pytest.fixture
 def client_in_refresh_window(monkeypatch):
     """Pre-authenticated AudiClient whose token-refresh window has elapsed."""
-    c = api_module.client
+    c = api_module.AudiClient()
     monkeypatch.setattr(c, "authenticated", True)
     monkeypatch.setattr(c, "_auth_time", time.time() - (api_module.TOKEN_REFRESH_INTERVAL + 60))
     monkeypatch.setattr(c, "_auth", MagicMock())
@@ -20,6 +21,51 @@ def client_in_refresh_window(monkeypatch):
 
 
 class TestEnsureAuthRefreshFirst:
+    @pytest.mark.asyncio
+    async def test_shared_cooldown_after_refresh_outage(self, client_in_refresh_window, monkeypatch):
+        c = client_in_refresh_window
+        last_success = c._auth_time
+        now = 100.0
+        monkeypatch.setattr(api_module, "monotonic", lambda: now)
+
+        async def outage(*args, **kwargs):
+            nonlocal now
+            await asyncio.sleep(0)  # Let the other callers queue on the auth lock.
+            now += 10
+            raise TimeoutError()
+
+        c._auth.refresh_tokens = AsyncMock(side_effect=outage)
+        c.login = AsyncMock(return_value=False)
+        assert await asyncio.gather(*(c.ensure_auth() for _ in range(5))) == [False] * 5
+        c._auth.refresh_tokens.assert_awaited_once()
+        now += 899
+        monkeypatch.setattr(api_module, "client", c)
+        with pytest.raises(api_module.HTTPException) as unavailable:
+            await api_module._require_auth()
+        assert unavailable.value.status_code == 503
+        assert c._auth_time == last_success
+        c._auth.refresh_tokens.assert_awaited_once()
+        now += 1
+        c._auth.refresh_tokens.side_effect = None
+        c._auth.refresh_tokens.return_value = True
+        assert all(await asyncio.gather(*(c.ensure_auth() for _ in range(5))))
+        assert c._auth.refresh_tokens.await_count == 2
+        c.login.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failed_login_is_throttled(self, monkeypatch):
+        c = api_module.AudiClient()
+        now = 1.0
+        monkeypatch.setattr(api_module, "monotonic", lambda: now)
+        c.login = AsyncMock(side_effect=[False, False, True])
+        for _ in range(2):
+            assert not await c.ensure_auth()
+            now += 899
+            assert not await c.ensure_auth()
+            now += 1
+        assert await c.ensure_auth()
+        assert c.login.await_count == 3
+
     @pytest.mark.asyncio
     async def test_refresh_called_before_full_login(self, client_in_refresh_window, monkeypatch):
         """ensure_auth tries refresh_tokens before falling back to login."""

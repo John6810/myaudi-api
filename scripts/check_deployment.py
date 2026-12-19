@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+TOKEN_CLAIM = "myaudi-api-tokens"
+
 
 def check_runtime(pod: dict, expected_image: str) -> bool:
     # The tested image defaults to uid 1000 and HOME=/data.
@@ -17,8 +19,17 @@ def check_runtime(pod: dict, expected_image: str) -> bool:
         return False
     app = matches[0]
     security = app.get("securityContext", {})
-    uid = security.get("runAsUser", pod.get("securityContext", {}).get("runAsUser", 1000))
-    if uid != 1000 or security.get("privileged", False) is not False:
+    pod_security = pod.get("securityContext", {})
+    pod_uid = pod_security.get("runAsUser")
+    # containerd configures the sandbox before it sees container overrides.
+    if "runAsGroup" in pod_security and pod_uid is None:
+        return False
+    for container in pod.get("initContainers", []) + pod["containers"]:
+        context = container.get("securityContext", {})
+        if "runAsGroup" in context and context.get("runAsUser", pod_uid) is None:
+            return False
+    uid = security.get("runAsUser", pod_security.get("runAsUser", 1000))
+    if type(uid) is not int or uid != 1000 or security.get("privileged", False) is not False:
         return False
     for entry in app.get("env", []):
         if entry.get("name") == "HOME" and entry.get("value") != "/data":
@@ -30,7 +41,7 @@ def check_runtime(pod: dict, expected_image: str) -> bool:
     if len(volumes) != 1:
         return False
     claim = volumes[0].get("persistentVolumeClaim", {})
-    return bool(claim.get("claimName")) and claim.get("readOnly", False) is False
+    return claim.get("claimName") == TOKEN_CLAIM and claim.get("readOnly", False) is False
 
 
 def check_deployment(path: Path, expected_image: str | None = None) -> bool:
@@ -55,4 +66,4 @@ def check_manifest(deployment: dict, expected_image: str | None = None) -> bool:
 
 
 if __name__ == "__main__" and not check_deployment(Path(sys.argv[1]), *sys.argv[2:]):
-    sys.exit("Expected one Recreate replica, tested image, UID 1000 and writable home PVC.")
+    sys.exit(f"Expected one Recreate replica, tested image, UID 1000, compatible groups and writable {TOKEN_CLAIM} PVC.")
