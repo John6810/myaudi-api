@@ -58,7 +58,9 @@ def manifests():
                          "kubernetes.io/os": "linux"},
         "dnsPolicy": "None", "dnsConfig": {"nameservers": ["127.0.0.1"]},
         "restartPolicy": "Never", "automountServiceAccountToken": False, "enableServiceLinks": False,
-        "securityContext": {"runAsNonRoot": True, "runAsGroup": 1000, "fsGroup": 1000,
+        # containerd 1.6 rejects runAsGroup without runAsUser. Keep the image UID
+        # under test and use fsGroup only for access to the shared volume.
+        "securityContext": {"runAsNonRoot": True, "fsGroup": 1000,
                             "seccompProfile": {"type": "RuntimeDefault"}},
         "volumes": [{"name": "scratch", "emptyDir": {"medium": "Memory", "sizeLimit": "8Mi"}},
                     {"name": "probe", "configMap": {"name": meta["name"]}},

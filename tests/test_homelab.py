@@ -35,6 +35,9 @@ def test_isolated_lab():
     assert pod["nodeSelector"]["kubernetes.io/hostname"] == "kame02"
     assert not pod["automountServiceAccountToken"]
     assert "runAsUser" not in pod["securityContext"]  # Verify the image's actual UID.
+    assert "runAsGroup" not in pod["securityContext"]
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["fsGroup"] == 1000
     assert pod["volumes"] == [
         {"name": "scratch", "emptyDir": {"medium": "Memory", "sizeLimit": "8Mi"}},
         {"name": "probe", "configMap": {"name": "offline-smoke"}},
@@ -73,6 +76,7 @@ def test_job_starts_only_the_inert_gate_before_approval():
         assert c["securityContext"]["privileged"] is False
         assert c["securityContext"]["capabilities"]["drop"] == ["ALL"]
         assert "runAsUser" not in c["securityContext"] and "args" not in c
+        assert "runAsGroup" not in c["securityContext"]
     for c, phase in ((save, "save"), (load, "load")):
         assert c["command"] == [
             "python", "-W", "error", "-c",
