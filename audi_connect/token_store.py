@@ -2,17 +2,15 @@
 
 # Note: this store writes a single JSON file (default: ~/.audi_connect_tokens.json).
 # Concurrent writers — including two replicas of the API server sharing a volume —
-# will race and silently corrupt or lose tokens. The api.py service is single-replica
+# can still overwrite newer tokens. The service is single-replica
 # by design; do not change that without redesigning persistence.
 
 import json
 import logging
 import os
-import stat
-import sys
+import tempfile
 import time
 from pathlib import Path
-from typing import Optional
 
 from .oauth_state import OAuthState
 
@@ -43,17 +41,30 @@ class TokenStore:
         """
         data = state.to_dict()
         data["saved_at"] = time.time()
+        pending = None
         try:
-            with open(self._filepath, "w") as f:
+            # Private from creation (0600 on POSIX), on the destination filesystem.
+            # Windows requires the temporary handle to be closed before replacement.
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=Path(self._filepath).parent, delete=False,
+            ) as f:
+                pending = f.name
                 json.dump(data, f, default=str)
-            # Restrict file permissions to owner-only (skip on Windows where chmod is limited)
-            if sys.platform != "win32":
-                os.chmod(self._filepath, stat.S_IRUSR | stat.S_IWUSR)
-            _LOGGER.debug("Tokens saved to %s", self._filepath)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(pending, self._filepath)
+            pending = None
+            _LOGGER.debug("Tokens saved")
         except OSError as e:
-            _LOGGER.warning("Failed to save tokens: %s", e)
+            _LOGGER.warning("Failed to save tokens: %s", type(e).__name__)
+        finally:
+            if pending is not None:
+                try:
+                    Path(pending).unlink(missing_ok=True)
+                except OSError as e:
+                    _LOGGER.warning("Failed to remove temporary token file: %s", type(e).__name__)
 
-    def load(self, max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS) -> Optional[dict]:
+    def load(self, max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS) -> dict | None:
         """Load tokens from disk if they exist and are not too old.
 
         The returned dict includes ``saved_at`` so callers can decide whether

@@ -32,7 +32,7 @@ Suivi des avertissements de test : le mock de résolution régionale respecte le
 ## P2 — Améliorations
 
 - [x] **P2.1 — Lectures sélectives.** Compter les appels selon le besoin : position seule, résumé sans trajets, statut complet ; limiter les refus répétés par véhicule. Lectures à froid : GPS 1, résumé 2, tableau complet 4. Refus 403 limité par véhicule et type pendant 24 h. 544 tests validés avec `-W error`.
-- [ ] **P2.2 — Persistance atomique.** Dans un répertoire temporaire, vérifier les permissions initiales et la survie du cache précédent après échec.
+- [x] **P2.2 — Persistance atomique.** Dans un répertoire temporaire, vérifier les permissions initiales et la survie du cache précédent après échec. Fichier temporaire privé voisin, synchronisation et remplacement atomique ; contrôle du mode POSIX prévu sous Linux. 548 tests validés avec `-W error`.
 - [ ] **P2.3 — Expiration OAuth.** Aucun appel après expiration pendant l’attente, même après slow_down.
 - [ ] **P2.4 — Température décimale.** Tester 21,5 °C sur les deux formats : transmettre la précision supportée ou refuser explicitement.
 - [ ] **P2.5 — Validation de l’image.** Construire sans publication sur PR, vérifier l’import hors ligne et la reproductibilité des dépendances.
