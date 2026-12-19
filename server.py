@@ -89,6 +89,7 @@ from audi_connect.watcher import check_vehicles
 # ---------------------------------------------------------------------------
 AUDI_USERNAME = os.getenv("AUDI_USERNAME", "")
 AUDI_PASSWORD = os.getenv("AUDI_PASSWORD", "")
+AUTH0_ONLY = os.getenv("AUDI_AUTH0_ONLY", "0") == "1"
 AUDI_COUNTRY = os.getenv("AUDI_COUNTRY", "DE")
 AUDI_SPIN = os.getenv("AUDI_SPIN")
 AUDI_API_LEVEL = int(os.getenv("AUDI_API_LEVEL", "1"))
@@ -241,7 +242,11 @@ class AudiClient:
     def _needs_refresh(self) -> bool:
         if not self.authenticated:
             return True
-        return (monotonic() - self._auth_time) >= TOKEN_REFRESH_INTERVAL
+        interval = TOKEN_REFRESH_INTERVAL
+        if AUTH0_ONLY and self._auth is not None:
+            expiry = self._auth.audi_token["expires_in"]
+            interval = min(interval, max(1, expiry - min(300, expiry / 2)))
+        return (monotonic() - self._auth_time) >= interval
 
     @property
     def auth_cooling_down(self) -> bool:
@@ -278,16 +283,20 @@ class AudiClient:
                     # False — no usable auth context (e.g. missing refresh
                     # token): fall through to full login.
                 except RefreshTokenRejected:
+                    if AUTH0_ONLY:
+                        self._auth_retry_after = float("inf")
+                        self.authenticated = False
+                        return False
                     log.warning("Refresh grant rejected; starting a new session")
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
                 except Exception as exc:
-                    self._auth_retry_after = monotonic() + AUTH_FAILURE_COOLDOWN
+                    self._auth_retry_after = float("inf") if AUTH0_ONLY else monotonic() + AUTH_FAILURE_COOLDOWN
                     log.warning("Refresh unavailable: %s", type(exc).__name__)
                     audi_auth_refresh_total.labels(result="refresh_failure").inc()
                     return False
             if await self.login():
                 return True
-            self._auth_retry_after = monotonic() + AUTH_FAILURE_COOLDOWN
+            self._auth_retry_after = float("inf") if AUTH0_ONLY else monotonic() + AUTH_FAILURE_COOLDOWN
             return False
 
     async def login(self) -> bool:
@@ -313,6 +322,7 @@ class AudiClient:
             vehicle_list = await self._auth.login(
                 AUDI_USERNAME, AUDI_PASSWORD, on_verification=_on_verification,
                 refresh_after=TOKEN_REFRESH_INTERVAL,
+                **({"auth0_only": True} if AUTH0_ONLY else {}),
             )
             self.vehicles = [AudiVehicle(self._auth, v) for v in vehicle_list]
             self._cache.clear()
@@ -586,7 +596,7 @@ async def lifespan(app: FastAPI):
     """
     workers = []
     try:
-        if not AUDI_USERNAME or not AUDI_PASSWORD:
+        if not AUTH0_ONLY and (not AUDI_USERNAME or not AUDI_PASSWORD):
             log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
         else:
             # The auth lock keeps startup and watcher logins mutually exclusive.

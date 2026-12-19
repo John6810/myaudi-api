@@ -16,12 +16,13 @@ class OAuthState:
     audi_token: dict
     vw_token: dict
     mbb_oauth_token: dict
-    xclient_id: str
+    xclient_id: str | None
     client_id: str
     token_endpoint: str
     authorization_server_base_url: str
     mbb_oauth_base_url: str
     language: str
+    auth_method: str = "idk"
 
     @classmethod
     def from_dict(cls, d: dict) -> "OAuthState":
@@ -41,6 +42,7 @@ class OAuthState:
             authorization_server_base_url=d["authorization_server_base_url"],
             mbb_oauth_base_url=d["mbb_oauth_base_url"],
             language=d["language"],
+            auth_method=d.get("auth_method", "idk"),
         )
 
     def to_dict(self) -> dict:

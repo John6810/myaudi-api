@@ -5,6 +5,7 @@ import time
 
 from .actions import AudiVehicleActions
 from .api import AudiAPI
+from .auth0 import AudiAuth0
 from .client import AudiVehicleClient
 from .endpoints import AudiEndpoints
 from .exceptions import (
@@ -93,6 +94,7 @@ class AudiAuth:
             xclient_id=self._state.xclient_id,
             country=self._country,
             language=self._language,
+            auth_method=self._state.auth_method,
             api_level=self._api_level,
         )
         self._actions = AudiVehicleActions(
@@ -103,7 +105,7 @@ class AudiAuth:
             xclient_id=self._state.xclient_id,
             country=self._country,
             spin=self._spin,
-            api_level=self._api_level,
+            api_level=1 if self._state.auth_method == "auth0" else self._api_level,
         )
 
     # --- Convenience methods (delegate to client/actions) ---
@@ -137,14 +139,16 @@ class AudiAuth:
 
     # --- Token persistence ---
 
-    def _try_restore_tokens(self) -> bool:
+    def _try_restore_tokens(self, *, auth0_only: bool = False) -> bool:
         """Try to restore tokens from cache. Returns True if successful.
 
         Records the cache age in ``_restored_age_sec`` so login() can refresh
         stale access tokens instead of falling back to a full (interactive on
         EU) login.
         """
-        cached = self._token_store.load()
+        cached = self._token_store.load(preserve=True) if auth0_only else self._token_store.load()
+        if auth0_only and (not isinstance(cached, dict) or cached.get("auth_method") != "auth0"):
+            return False
         if cached is None:
             return False
 
@@ -155,6 +159,8 @@ class AudiAuth:
             _LOGGER.info("Restored tokens from cache (age: %ds)", self._restored_age_sec)
             return True
         except (KeyError, TypeError) as e:
+            if cached.get("auth_method") == "auth0":
+                raise AuthenticationError("Invalid persisted Auth0 session") from None
             _LOGGER.debug("Failed to restore cached tokens: %s", type(e).__name__)
             self._token_store.clear()
             return False
@@ -168,7 +174,7 @@ class AudiAuth:
 
     async def login(
         self, user: str, password: str, on_verification=None, *,
-        use_cache: bool = True, refresh_after: int | None = None,
+        use_cache: bool = True, refresh_after: int | None = None, auth0_only: bool = False,
     ) -> list[dict]:
         """Full authentication flow. Uses cached tokens if available.
 
@@ -182,7 +188,15 @@ class AudiAuth:
         get_vehicle_list() round-trip; the list is fetched as part of token
         validation either way).
         """
-        if use_cache and self._try_restore_tokens():
+        restored = use_cache and self._try_restore_tokens(auth0_only=auth0_only)
+        if restored and self._state is not None and self._state.auth_method == "auth0":
+            # Never fall back to another grant or replay a rejected inventory request.
+            due = refresh_after is not None and self._restored_age_sec >= refresh_after
+            await self.refresh_tokens(self._restored_age_sec, force=due)
+            return await self.client.get_vehicle_list()
+        if auth0_only:
+            raise AuthenticationError("An existing Auth0 session is required")
+        if restored:
             try:
                 # The REST refresh deadline may precede the MBB expiry threshold.
                 due = refresh_after is not None and self._restored_age_sec >= refresh_after
@@ -253,6 +267,14 @@ class AudiAuth:
         Returns True if a refresh actually happened, False if the
         existing tokens are still valid enough not to need refreshing.
         """
+        if self._state is not None and self._state.auth_method == "auth0":
+            if not force and elapsed_sec + 300 < self._state.bearer_token.get("expires_in", 0):
+                return False
+            rotated = await AudiAuth0(self._api).refresh(self._state)
+            self._token_store.save(rotated)
+            self._set_state(rotated)
+            self._build_delegates()
+            return True
         if self._state is None or self._state.mbb_oauth_token is None:
             return False
         if not self._state.mbb_oauth_token.get("refresh_token") or not self._state.bearer_token.get("refresh_token"):

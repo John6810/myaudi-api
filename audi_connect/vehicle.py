@@ -17,7 +17,7 @@ from .models import (
     VehicleDataResponse,
     WindowState,
 )
-from .utils import has_coordinates, parse_float, parse_int
+from .utils import get_attr, has_coordinates, parse_float, parse_int
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,16 +58,9 @@ class AudiVehicle:
         self.model_year: str = ""
 
         # Parse vehicle info
-        if vehicle_info.get("nickname"):
-            self.title = vehicle_info["nickname"]
-        elif vehicle_info.get("vehicle", {}).get("media", {}).get("shortName"):
-            self.title = vehicle_info["vehicle"]["media"]["shortName"]
-
-        if vehicle_info.get("vehicle", {}).get("media", {}).get("longName"):
-            self.model = vehicle_info["vehicle"]["media"]["longName"]
-
-        if vehicle_info.get("vehicle", {}).get("core", {}).get("modelYear"):
-            self.model_year = vehicle_info["vehicle"]["core"]["modelYear"]
+        self.title = vehicle_info.get("nickname") or get_attr(vehicle_info, "vehicle.media.shortName") or ""
+        self.model = get_attr(vehicle_info, "vehicle.media.longName") or ""
+        self.model_year = get_attr(vehicle_info, "vehicle.core.modelYear") or ""
 
         # Data storage
         self._vehicle_data: VehicleDataResponse | None = None
@@ -725,11 +718,24 @@ class AudiVehicle:
 
         return data
 
+    @property
+    def warning_lights(self) -> dict:
+        """Warning lamps from the last shared read; no extra provider request."""
+        state = self._get_state("warningLights") if self.status_available else None
+        items = state["value"] if state else None
+        return {
+            "available": items is not None,
+            "count": len(items) if items is not None else None,
+            "items": items,
+            "captured_at": state.get("measure_time") if state else None,
+        }
+
     def get_dashboard(self, *, strict: bool = False) -> dict[str, object]:
         """Return a dict of human-readable vehicle status fields."""
         data: dict[str, object] = {}
         data["vehicle"] = f"{self.title} - {self.model} ({self.model_year})"
         data["vin"] = self.vin
+        data["warning_lights"] = self.warning_lights
 
         if self.mileage is not None:
             data["mileage"] = f"{self.mileage:,} km"

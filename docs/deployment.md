@@ -8,6 +8,17 @@ The `Dockerfile` is multi-stage (PR #26): a `python:3.12-slim` builder stage ins
 
 **Single writer:** Keep the image command unchanged. The explicit worker count takes precedence over worker defaults imported via `envFrom`. The promotion check rejects command or argument overrides and requires any explicit `WEB_CONCURRENCY` or `UVICORN_WORKERS` setting to be the literal string `1`. Only the API container may mount the token claim. Additional volume aliases and access by sidecars or init containers (even read-only) are rejected to keep refresh tokens private.
 
+## Existing Auth0 session on a persistent volume
+
+Set `AUDI_AUTH0_ONLY=1` for the server when the volume already holds a
+provisioned Auth0 session. Keep `AUDI_WATCH_INTERVAL=0` for passive operation.
+The server reads the existing file, renews it once if due, persists any
+rotation before inventory, then requests inventory once. It never falls
+back to password, device grant or browser login in this mode. A missing,
+expired or rejected session leaves readiness unavailable. Authentication
+failures in this mode require operator review before restarting.
+Never replace a rotated session with an older backup to roll back the image.
+
 ## DEV and manual production promotion
 
 ```mermaid

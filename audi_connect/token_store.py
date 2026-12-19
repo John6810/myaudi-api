@@ -56,6 +56,8 @@ class TokenStore:
             pending = None
             _LOGGER.debug("Tokens saved")
         except OSError as e:
+            if state.auth_method == "auth0":
+                raise
             _LOGGER.warning("Failed to save tokens: %s", type(e).__name__)
         finally:
             if pending is not None:
@@ -64,7 +66,7 @@ class TokenStore:
                 except OSError as e:
                     _LOGGER.warning("Failed to remove temporary token file: %s", type(e).__name__)
 
-    def load(self, max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS) -> dict | None:
+    def load(self, max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS, *, preserve: bool = False) -> dict | None:
         """Load tokens from disk if they exist and are not too old.
 
         The returned dict includes ``saved_at`` so callers can decide whether
@@ -91,7 +93,8 @@ class TokenStore:
 
             if age > max_age_seconds:
                 _LOGGER.debug("Saved tokens expired (age: %.0fs, max: %ds)", age, max_age_seconds)
-                self.clear()
+                if not preserve and data.get("auth_method") != "auth0":
+                    self.clear()
                 return None
 
             _LOGGER.debug("Loaded tokens from %s (age: %.0fs)", self._filepath, age)
