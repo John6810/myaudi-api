@@ -3,6 +3,9 @@
 import asyncio
 import json
 import logging
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from aiohttp import ClientError, ClientResponse, ClientResponseError, ClientSession
@@ -19,6 +22,7 @@ from .exceptions import CommandResponseError, RequestTimeoutError
 
 TIMEOUT = 30
 MAX_RETRIES = 3
+RATE_LIMIT_BACKOFF = 3600
 _LOGGER = logging.getLogger(__name__)
 _transport_error = retry_if_exception_type((RequestTimeoutError, ConnectionError, OSError))
 
@@ -42,6 +46,30 @@ class AudiAPI:
         self._xclient_id: str | None = None
         self._session = session
         self._proxy: dict | None = {"http": proxy, "https": proxy} if proxy else None
+
+        self._rate_limit_until = 0.0
+        self._rate_limit_error: ClientResponseError | None = None
+
+    @property
+    def retry_after(self) -> float:
+        return max(0.0, self._rate_limit_until - time.monotonic())
+
+    def _set_rate_limit(self, response: ClientResponse) -> None:
+        delay = RATE_LIMIT_BACKOFF
+        value = response.headers.get("Retry-After", "")
+        try:
+            delay = max(delay, int(value))
+        except ValueError:
+            try:
+                until = parsedate_to_datetime(value)
+                delay = max(delay, (until - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                pass
+        self._rate_limit_until = time.monotonic() + delay
+        self._rate_limit_error = ClientResponseError(
+            response.request_info, response.history, status=429,
+            message="Audi rate limit reached; requests paused", headers=response.headers,
+        )
 
     def use_token(self, token: dict | None) -> None:
         self._token = token
@@ -69,6 +97,8 @@ class AudiAPI:
         command_ack: bool = False,
         **kwargs: Any,
     ) -> dict | bytes | ClientResponse | tuple[ClientResponse, str]:
+        if self.retry_after and self._rate_limit_error is not None:
+            raise self._rate_limit_error
         if single_attempt:
             # A 307/308 redirect would otherwise replay the POST outside Tenacity.
             kwargs["allow_redirects"] = False
@@ -78,6 +108,11 @@ class AudiAPI:
                 async with self._session.request(
                     method, url, headers=headers, data=data, **kwargs
                 ) as response:
+                    if response.status == 429:
+                        self._set_rate_limit(response)
+                        # OAuth and GraphQL classify the first response themselves.
+                        if not rsp_wtxt:
+                            raise self._rate_limit_error
                     if raw_reply:
                         return response
 

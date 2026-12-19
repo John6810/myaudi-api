@@ -6,3 +6,4 @@
 !audi_connect/*.py
 audi_connect/__pycache__/
 audi_connect/**/*.pyc
+!NOTICE.md
