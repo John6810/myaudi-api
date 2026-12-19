@@ -120,6 +120,7 @@ def test_production_requires_review_of_exact_dev_image():
         "github.ref == 'refs/heads/main' && inputs.confirm && vars.PROD_PROMOTION_ENABLED == 'true'"
     )
     assert propose["needs"] == "verify" and propose["environment"] == "production"
+    assert source.index("scripts/propose_image.py") < source.index("scripts/check_deployment.py") < source.index("push origin")
     assert "needs.verify.result == 'success'" in propose["if"]
     for required in ('.path == ".github/workflows/build.yml"', '.conclusion == "success"', ".head_sha == $sha",
                      "dev-candidate-$attempt", "cmp -", "scripts/propose_image.py", "gh pr create", "HEAD:refs/heads/$branch"):
@@ -221,19 +222,73 @@ def test_candidate_rejects_unsafe_runtime(tmp_path, risk):
     assert not check_deployment(path, image)
 
 
+@pytest.mark.parametrize("layout", ["single", "gitops"])
 @pytest.mark.parametrize("old", [":v1", "@sha256:" + "a" * 64])
-def test_change_only_production_image(tmp_path, old):
+def test_change_only_production_image(tmp_path, old, layout):
+    from scripts.check_deployment import check_deployment
     from scripts.propose_image import REPO, propose
 
     path = tmp_path / "deployment.yaml"
     data = candidate(REPO + old)
     data["metadata"] = {"name": "myaudi-api", "namespace": "myaudi-api"}
     data["spec"]["template"]["spec"]["containers"][0]["name"] = "api"
+    data["apiVersion"] = "apps/v1"
     text = yaml.safe_dump(data).replace(REPO + old, f'"{REPO}{old}"  # keep me')
-    path.write_text(text)
+    if layout == "gitops":
+        text = ("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: myaudi-api\n"
+                "  annotations:\n    argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm\n"
+                "---\n" + text)
+    raw = text.replace("\n", "\r\n").encode()
+    path.write_bytes(raw)
     new = REPO + "@sha256:" + "b" * 64
     propose(path, new)
-    assert path.read_text() == text.replace(REPO + old, new)
+    assert path.read_bytes() == raw.replace((REPO + old).encode(), new.encode())
+    assert check_deployment(path, new)
+    assert not check_deployment(path, REPO + old)
+
+
+@pytest.mark.parametrize("risk", [
+    "wrong_ns", "foreign", "reversed", "duplicate", "extra", "empty", "wrong_version",
+    "wrong_target", "two_replicas", "ambiguous_image",
+])
+def test_reject_unsafe_gitops_stream_without_writing(tmp_path, risk):
+    from scripts.check_deployment import check_deployment
+    from scripts.propose_image import REPO, propose
+
+    image = REPO + ":v1"
+    ns = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "myaudi-api"}}
+    deploy = candidate(image)
+    deploy.update(apiVersion="apps/v1", metadata={"name": "myaudi-api", "namespace": "myaudi-api"})
+    deploy["spec"]["template"]["spec"]["containers"][0]["name"] = "api"
+    docs = [ns, deploy]
+    if risk == "wrong_ns":
+        ns["metadata"]["name"] = "other"
+    elif risk == "foreign":
+        ns["kind"] = "Service"
+    elif risk == "reversed":
+        docs.reverse()
+    elif risk == "duplicate":
+        docs[0] = deploy
+    elif risk == "extra":
+        docs.append(ns)
+    elif risk == "empty":
+        docs[0] = None
+    elif risk == "wrong_version":
+        deploy["apiVersion"] = "apps/v2"
+    elif risk == "wrong_target":
+        deploy["metadata"]["namespace"] = "other"
+    elif risk == "two_replicas":
+        deploy["spec"]["replicas"] = 2
+    elif risk == "ambiguous_image":
+        ns["metadata"]["annotations"] = {"image": image}
+    path = tmp_path / "deployment.yaml"
+    raw = yaml.safe_dump_all(docs).encode()
+    path.write_bytes(raw)
+    with pytest.raises(ValueError):
+        propose(path, REPO + "@sha256:" + "b" * 64)
+    assert path.read_bytes() == raw
+    if risk != "ambiguous_image":
+        assert not check_deployment(path, image)
 
 
 @pytest.mark.parametrize("risk", [

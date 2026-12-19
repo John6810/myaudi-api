@@ -70,9 +70,32 @@ def check_runtime(pod: dict, expected_image: str) -> bool:
     return private_token_volume(pod, app)
 
 
+def deployment_documents(text: str) -> list[dict]:
+    """Accept a Deployment alone or the exact GitOps Namespace + Deployment layout."""
+    docs = list(yaml.safe_load_all(text))
+    if len(docs) not in (1, 2) or not all(isinstance(doc, dict) for doc in docs):
+        raise ValueError("Unexpected document count or empty document")
+    if docs[-1].get("kind") != "Deployment":
+        raise ValueError("Expected a final Deployment")
+    if len(docs) == 2:
+        ns, deployment = docs
+        meta = deployment.get("metadata")
+        if not (
+            ns.get("apiVersion") == "v1" and ns.get("kind") == "Namespace"
+            and isinstance(ns.get("metadata"), dict) and ns["metadata"].get("name") == "myaudi-api"
+            and deployment.get("apiVersion") == "apps/v1" and isinstance(meta, dict)
+            and meta.get("name") == meta.get("namespace") == "myaudi-api"
+        ):
+            raise ValueError("Expected the myaudi-api Namespace and its Deployment")
+    return docs
+
+
 def check_deployment(path: Path, expected_image: str | None = None) -> bool:
-    deployment = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return check_manifest(deployment, expected_image)
+    try:
+        docs = deployment_documents(path.read_text(encoding="utf-8"))
+    except (ValueError, yaml.YAMLError):
+        return False
+    return check_manifest(docs[-1], expected_image)
 
 
 def check_manifest(deployment: dict, expected_image: str | None = None) -> bool:
