@@ -29,6 +29,14 @@ Both repository variables below default to disabled when absent. Keep both set t
 4. After approval in the protected `production` environment, the proposal job updates only the `api` container in `apps/myaudi-api/deployment.yaml` on a new branch of John6810/argocd-apps. It checks the namespace, deployment name, one replica, Recreate, UID 1000 and a writable `myaudi-api-tokens` PVC at `/data`. On containerd 1.6, a Pod with `runAsGroup` needs a Pod-level `runAsUser`. Containers specifying a group need an explicit or inherited user. Review external environment imports and storage separately. Unexpected manifest structure blocks the PR. No rebuild or direct write to GitOps main occurs.
 5. The final decision is the human merge of the GitOps PR. Argo CD watches main and may restart the application immediately. Require explicit authorization for live Audi traffic before merging. For rollback, revert the GitOps change via a reviewed PR to the last verified digest. Keep that image available.
 
+### Verify the first DEV publication
+
+Enabling DEV does not replay a previous push. After the next merge, open **DEV - tests and candidate** in GitHub Actions and select the push to `main` for the merged commit.
+
+1. Confirm that the dependency audit, offline Python tests and `candidate` job all succeeded. A skipped candidate means the run did not publish an image.
+2. Find the `dev-<commit>-<run>-<attempt>` tag in the push log. Compare the returned SHA-256 digest with the run summary and the full `ghcr.io/john6810/myaudi-api@sha256:…` reference in `candidate.txt` from the `dev-candidate-<attempt>` artifact.
+3. Keep `PROD_PROMOTION_ENABLED=false` during verification. You can check the digest without starting the application or dispatching a promotion.
+
 ### GitHub settings required before activation
 
 - Protect both main branches, require passing checks, review workflow changes and prohibit force pushes and bypasses. Disable automatic merging for production changes. Confirm that GitOps branch or PR automations cannot deploy a proposal.
