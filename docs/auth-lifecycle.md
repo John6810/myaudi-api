@@ -6,7 +6,7 @@ How tokens are obtained, cached, refreshed, and re-used across the three caching
 
 1. **In-memory tokens** — held by an `AudiAuth` instance as a single `OAuthState` (frozen dataclass with 10 fields: bearer_token, audi_token, vw_token, mbb_oauth_token, xclient_id, client_id, token_endpoint, authorization_server_base_url, mbb_oauth_base_url, language). Lives for the duration of the process.
 2. **Filesystem token cache** — [TokenStore](../audi_connect/token_store.py) retains refresh credentials for up to 30 days, independently of access token lifetimes. Unix file mode: `0600`.
-3. **Server-side refresh interval** — `server.py` declares `TOKEN_REFRESH_INTERVAL = 45 * 60` (45 minutes). Beyond this, `AudiClient._needs_refresh()` returns True and `ensure_auth()` is allowed to renew tokens. The 45-min budget sits comfortably under the 1-hour token lifetime so refreshes happen before tokens expire.
+3. **Server-side refresh interval** — `server.py` declares `TOKEN_REFRESH_INTERVAL = 45 * 60` (45 minutes). Beyond this, `AudiClient._needs_refresh()` returns True and `ensure_auth()` is allowed to renew tokens. This is a demand-driven check on authenticated reads, actions and watcher cycles, not a periodic task. After a long idle period, renewal can occur after access-token expiry.
 
 ## Token state machine
 
@@ -43,11 +43,6 @@ stateDiagram-v2
 
 ## Operational notes
 
-- Watch `audi_auth_refresh_total{result}` in Grafana. Healthy distribution over 24h with a single replica + active background watcher:
-  - ~32 `refresh_success` (one every 45 min)
-  - 0–1 `refresh_failure`
-  - 1–2 `success` (fallback full login)
-  - ~0 `failure` (only on Audi outage or rate-limit lockout)
-- **Many `refresh_failure` falling through to login** → typically the password was changed in the myAudi app, or a session was revoked. Re-running `python main.py setup` and a one-shot login resolves it.
-- **Many `failure` (login)** → captcha rolled out, IP block, or X-QMAuth secret was rotated upstream. The latter is the worst case and requires re-extracting the secret from a fresh APK.
-- Repeated refresh failures may indicate service unavailability. Do not delete the cache as a first response.
+- On first European sign-in, use the [device authorization prompt](oauth-flow.md#device-authorization-europe). Restrict access to server logs and the writable home directory. A replacement container without persistent storage may require new approval.
+- The token store replaces the previous snapshot atomically after writing a private temporary file in the same directory. This does not coordinate concurrent writers; keep a single replica.
+- Monitor `audi_auth_refresh_total{result}` for refresh and login failures. The count depends on activity. Repeated transient failures do not justify clearing the cache.

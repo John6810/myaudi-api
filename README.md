@@ -21,7 +21,7 @@ Based on the open-source [audiconnect/audi_connect_ha](https://github.com/audico
 - Trip data (short-term and long-term)
 - **REST API** (FastAPI) with Docker deployment and rate limiting
 - **Watch mode** — monitor changes and send webhook notifications
-- **Action retry** — automatic retry on network failures (lock, climate, heater)
+- **Action retry** — only lock, climate stop and heater stop are retried on eligible transient failures; unlock and starts are never replayed
 - Home Assistant integration via command_line sensor
 - OAuth token caching to avoid re-authenticating on every run
 - Interactive setup (`python main.py setup`)
@@ -31,7 +31,7 @@ Based on the open-source [audiconnect/audi_connect_ha](https://github.com/audico
 In-depth technical reference is in [`docs/`](docs/README.md):
 
 - [Architecture](docs/architecture.md) — module layout, layered design
-- [OAuth flow](docs/oauth-flow.md) — the 13-step authentication
+- [OAuth flow](docs/oauth-flow.md) — regional sign-in and shared token exchange
 - [Auth lifecycle](docs/auth-lifecycle.md) — refresh vs login
 - [API reference](docs/api-reference.md) — REST + CLI
 - [Observability](docs/observability.md) — metrics, health, logs
@@ -47,6 +47,8 @@ pip install -r requirements.txt
 python main.py setup          # Interactive — creates .env file
 python main.py status --brief # Quick check
 ```
+
+For European accounts, the first sign-in requires browser approval. Open the private link shown by the CLI and approve before it expires. The service uses a saved refresh credential on subsequent runs. See [regional authentication](docs/oauth-flow.md).
 
 ## CLI Usage
 
@@ -90,7 +92,7 @@ AUDI_WEBHOOK_URL=https://n8n.example.com/webhook/audi
 | `AUDI_WEBHOOK_SECRET` | If set, webhooks are signed with HMAC-SHA256 in the `X-Audi-Signature` header | (optional) |
 | `AUDI_WATCH_INTERVAL` | Background poll interval in seconds (API server only) | `0` (disabled) |
 | `AUDI_CACHE_TTL` | Data cache TTL in seconds | `14400` (4h) |
-| `AUDI_API_KEY` | Required header `X-API-Key` on all endpoints except `/health`, `/ready`, `/metrics`. Set to a strong random token. | (optional but **strongly recommended**) |
+| `AUDI_API_KEY` | Required header `X-API-Key` on all endpoints except `/health`, `/ready`, `/metrics`. Set to a strong random token. | **required for protected REST routes** |
 
 ### Commands
 
@@ -122,45 +124,35 @@ python main.py heater-stop
 python main.py watch --interval 900
 
 # Target a specific VIN (if multiple vehicles)
-python main.py status --vin WAUXXXXXXXXXXXXX
+python main.py --vin WAUXXXXXXXXXXXXX status
 ```
 
 ## REST API
 
 ### Run locally
 
+The server reads process environment variables at import time. Unlike the CLI it does not automatically load a local file. Set the required credentials and a **new random** `AUDI_API_KEY` as described below, then inject them before startup. Do not use the example key or commit your private configuration. These commands connect to Audi; they are not offline tests.
+
 ```bash
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
 ### Run with Docker
 
 ```bash
 docker build -t audi-connect .
-docker run -p 8000:8000 \
-  -e AUDI_USERNAME="your.email@example.com" \
-  -e AUDI_PASSWORD="your_password" \
-  -e AUDI_COUNTRY="DE" \
-  -e AUDI_SPIN="1234" \
-  -e AUDI_API_LEVEL="1" \
-  audi-connect
+docker run --env-file .env -p 127.0.0.1:8000:8000 audi-connect
 ```
+
+For European accounts an operator must follow the first approval prompt in the server logs. Protect those logs. This example does not persist the token cache across container replacement. Use a private, persistent, writable home directory for unattended restarts.
 
 ### Kubernetes
 
-```bash
-kubectl create secret generic audi-credentials \
-  -n myaudi-api \
-  --from-literal=AUDI_USERNAME="your.email@example.com" \
-  --from-literal=AUDI_PASSWORD="your_password" \
-  --from-literal=AUDI_COUNTRY="DE" \
-  --from-literal=AUDI_SPIN="1234" \
-  --from-literal=AUDI_API_LEVEL="1"
-```
+Inject `AUDI_USERNAME`, `AUDI_PASSWORD`, `AUDI_API_KEY` and applicable optional settings from a managed Secret via `envFrom`. Do not place values in command history. Keep one replica with a `Recreate` strategy; see [deployment](docs/deployment.md).
 
 ### Authentication
 
-All endpoints except `/health` require an `X-API-Key` header.
+All application endpoints except `/health`, `/ready` and `/metrics` require an `X-API-Key` header.
 
 Set `AUDI_API_KEY` server-side (in the K8s secret or your `.env`):
 
@@ -180,10 +172,10 @@ AUDI_API_LEVEL=1
 AUDI_API_KEY=<generated_key>
 ```
 
-Send the same key as a header on every call:
+Make the same key available in the calling shell as `AUDI_API_KEY` (the server’s environment is separate), and send it as a header on protected calls:
 
 ```bash
-curl -H "X-API-Key: your_key_here" http://localhost:8000/brief
+curl -H "X-API-Key: $AUDI_API_KEY" http://localhost:8000/brief
 ```
 
 Without the header (or with a wrong key), endpoints return 401. If `AUDI_API_KEY` is unset on the server, all protected endpoints return 503.
@@ -195,7 +187,7 @@ Without the header (or with a wrong key), endpoints return 401. If `AUDI_API_KEY
 `GET /metrics` exposes Prometheus metrics in text format. In addition to the standard FastAPI HTTP metrics, four custom business metrics are emitted:
 
 - `audi_auth_refresh_total{result="success|failure"}` — login/refresh attempts
-- `audi_cache_operation_total{operation="hit|miss|invalidate"}` — cache events
+- `audi_cache_operation_total{operation="hit|miss|backoff|invalidate"}` — cache events
 - `audi_action_total{action, result}` — remote actions counts
 - `audi_backend_request_duration_seconds{endpoint}` — upstream Audi latency
 
@@ -228,16 +220,16 @@ Every request gets an `X-Request-ID` header (provided by the client if present, 
 | `POST` | `/{vin}/heater/start` | X-API-Key | Start heater (`?duration=30&confirm=true`) |
 | `POST` | `/{vin}/heater/stop` | X-API-Key | Stop heater |
 
-Action endpoints accept `?confirm=true` to wait 5 seconds after the action, re-fetch vehicle data, and return the updated status. Without it, the response is immediate (`"status": "sent"`).
+A successful POST returns `sent` unless `?confirm=true` is set. Confirmation waits five seconds and requests an updated dashboard for that vehicle. Only a fresh matching observation yields `confirmed`; a fresh contrary observation yields `pending`. Missing, stale or ambiguous evidence yields `sent_unconfirmed`. Never automatically repeat a command just because it has not been confirmed. See [confirmation semantics](docs/api-reference.md#action-confirmation).
 
-Cache is automatically invalidated after any action so the next `GET /status` reflects the change.
+A successful dispatch invalidates the target vehicle’s cached data. A lost response or cancellation also invalidates it because the outcome may be unknown. A new read does not guarantee that the car has already published the new state.
 
-**Rate limiting**: read endpoints allow 30 requests/min, action endpoints allow 5 requests/min. Exceeding returns HTTP 429. The `/health`, `/ready` and `/metrics` endpoints are not rate-limited and don't require `X-API-Key` — they are intended for kubelet probes and Prometheus scraping.
+**Rate limiting**: read endpoints allow 30 requests/min, action endpoints allow 5 requests/min. Exceeding returns HTTP 429. `/health` allows 60 requests/min; `/ready` and `/metrics` have no application limit. None of the three requires `X-API-Key` — they are intended for kubelet probes and Prometheus scraping.
 
 ### Example responses
 
 ```bash
-curl http://localhost:8000/brief
+curl -H "X-API-Key: $AUDI_API_KEY" http://localhost:8000/brief
 ```
 ```json
 {
@@ -253,7 +245,7 @@ curl http://localhost:8000/brief
 ```
 
 ```bash
-curl http://localhost:8000/status
+curl -H "X-API-Key: $AUDI_API_KEY" http://localhost:8000/status
 ```
 ```json
 {
@@ -272,7 +264,7 @@ curl http://localhost:8000/status
 ```
 
 ```bash
-curl -X POST "http://localhost:8000/WAUXXXXX/lock?confirm=true"
+curl -H "X-API-Key: $AUDI_API_KEY" -X POST "http://localhost:8000/WAUXXXXX/lock?confirm=true"
 ```
 ```json
 {
@@ -346,7 +338,7 @@ command_line:
         - doors_locked
         - windows_closed
         - climatisation
-      scan_interval: 300
+      scan_interval: 1800  # independent of the REST cache
 ```
 
 ## Architecture
@@ -359,7 +351,7 @@ myaudi-api/
   Dockerfile
   requirements.txt
   audi_connect/
-    oauth.py               # 13-step OAuth2/OIDC login flow
+    oauth.py               # Regional OAuth2/OIDC login flows
     oauth_state.py         # Frozen OAuthState dataclass (10 token fields, from_dict / to_dict / with_refresh)
     auth.py                # Token coordinator (delegates to oauth.py / client / actions)
     endpoints.py           # cariad_url() helper + AudiEndpoints (URL building + home-region cache)
@@ -374,7 +366,7 @@ myaudi-api/
     exceptions.py          # Custom exceptions
     token_store.py         # Token persistence (restricted file permissions)
     logging_utils.py       # redact() + RedactingFilter (masks bearer tokens, OAuth JSON, X-QMAuth, emails in logs)
-  tests/                   # 183 tests (pytest + pytest-asyncio + aioresponses)
+  tests/                   # Offline tests (pytest + pytest-asyncio + aioresponses)
     test_vehicle.py        # is_moving, parallel fetch, validation, brief, idempotent retry policy
     test_actions.py        # S-PIN hash, climate (CARIAD + legacy), heater
     test_auth.py           # Token restore, login (returns vehicle list), refresh, OAuth helpers
@@ -399,27 +391,18 @@ myaudi-api/
 python -m pytest tests/ -v
 ```
 
-183 tests covering: authentication flow, OAuth helpers, OAuthState dataclass + token persistence, vehicle data parsing, action validation, idempotent-only retry policy, parallel fetching, error formatting, enums, state watcher, integration tests with mocked HTTP, URL building / home-region cache, log secret redaction, X-API-Key dependency, /metrics + /ready + request-id middleware.
+The offline suite covers: authentication flow, OAuth helpers, OAuthState dataclass + token persistence, vehicle data parsing, action validation, idempotent-only retry policy, parallel fetching, error formatting, enums, state watcher, integration tests with mocked HTTP, URL building / home-region cache, log secret redaction, X-API-Key dependency, /metrics + /ready + request-id middleware.
 
 ## How It Works
 
-Authentication implements the OAuth2/OIDC flow used by the myAudi service in 13 steps:
-
-1. Fetch Audi market configuration
-2. OpenID Connect discovery
-3. PKCE challenge generation (S256)
-4. Email + password submission via HTML forms
-5. Exchange authorization code for an IDK bearer token
-6. Obtain the AZS (Audi) token
-7. Register MBB OAuth client (VW Group)
-8. Obtain and refresh the MBB token
+Market configuration and OpenID discovery are shared. US, CA and CN use the password and PKCE flow; other markets, including Europe, use device authorization. Both paths obtain IDK credentials, exchange them for AZS credentials and register and refresh the MBB client.
 
 Three tokens are managed in parallel:
 - **IDK/CARIAD**: for the new vehicle API
 - **AZS**: for the Audi GraphQL API (vehicle list)
 - **MBB/VW**: for the legacy API (trips, lock/unlock)
 
-Tokens are cached locally (`~/.audi_connect_tokens.json`, 1h TTL, restricted file permissions on Unix) to skip the full login flow on subsequent runs. The API server refreshes tokens automatically every 45 minutes.
+The private disk cache (`~/.audi_connect_tokens.json`, Unix mode `0600`) retains refresh credentials for up to **30 days** from the last save. Access tokens normally last about one hour. The API checks whether renewal is due on authenticated requests and watcher cycles after 45 minutes, not on a dedicated timer. See [auth lifecycle](docs/auth-lifecycle.md).
 
 ## Dependencies
 
