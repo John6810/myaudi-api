@@ -97,3 +97,15 @@ For a new Audi-side endpoint (e.g. a charging-mode action or a fresh data field)
 - **Don't refactor `oauth.py` without a real-account validation step.** Most of the file is dictated by upstream HTML/HTTP shape. Unit tests cover the helpers but cannot certify the end-to-end flow against Audi. A "small refactor" can break authentication for everyone with no in-CI signal.
 - **Don't break the single-replica invariant.** `server.py` and `audi_connect/token_store.py` both carry header banners listing the in-process state that breaks at `replicas > 1`. If you change the cache, the rate limiter, the watcher, or the token store, re-read those banners and either preserve the invariant or redesign the persistence layer first.
 - **Don't add deps casually.** `requirements.txt` is intentionally minimal. New deps must be justified and prefer a well-maintained package with a stable API.
+
+## Reproduce the runtime dependencies
+
+The PR-only [image check](../.github/workflows/image-check.yml) builds without registry credentials or publishing, then imports the application with network and health checks disabled. The production Docker build installs binary packages from [requirements.lock](../requirements.lock) with mandatory hashes. This locks Python dependencies for Linux x86-64, not the mutable Python base image or OS packages.
+
+After changing a runtime constraint, regenerate the lock from the repository root with uv (tested with 0.14.0), review the diff and rerun the tests:
+
+```bash
+uv pip compile requirements.txt --python-version 3.12 --python-platform x86_64-unknown-linux-gnu --generate-hashes --no-annotate --no-header --only-binary=:all: -o requirements.lock
+```
+
+Add `--upgrade` only for an intentional dependency refresh. Development installs still use the ranges in [requirements-dev.txt](../requirements-dev.txt).

@@ -8,9 +8,9 @@ WORKDIR /build
 RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 
-COPY requirements.txt .
+COPY requirements.lock .
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -r requirements.txt
+    pip install --require-hashes --only-binary=:all: -r requirements.lock && pip check
 
 # --- Runtime ---
 FROM python:3.12-slim

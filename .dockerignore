@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!requirements.lock
+!server.py
+!audi_connect/
+!audi_connect/*.py
+audi_connect/__pycache__/
+audi_connect/**/*.pyc
