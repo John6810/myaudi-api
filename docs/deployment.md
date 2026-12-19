@@ -4,26 +4,53 @@ How the image gets built, pushed to GHCR, and deployed to the homelab Kubernetes
 
 ## Image build
 
-The `Dockerfile` is multi-stage (PR #26): a `python:3.12-slim` builder stage installs deps into `/opt/venv` with a BuildKit pip cache mount, then the runtime stage copies just the venv plus `audi_connect/` and `server.py`. Final image runs as `USER 1000` and ships a `HEALTHCHECK` that hits `/health` every 30 s. Entry point: `uvicorn server:app --host 0.0.0.0 --port 8000`.
+The `Dockerfile` is multi-stage (PR #26): a `python:3.12-slim` builder stage installs deps into `/opt/venv` with a BuildKit pip cache mount, then the runtime stage copies just the venv plus `audi_connect/` and `server.py`. Final image runs as `USER 1000` (myaudi, private `HOME=/data`, mode 0700) and ships a `HEALTHCHECK` that hits `/health` every 30 s. Entry point: `uvicorn server:app --host 0.0.0.0 --port 8000`.
+
+## DEV and manual production promotion
 
 ```mermaid
 flowchart LR
-    pr[PR opened] --> test[GHA: pytest]
-    test -->|pass| build[GHA: docker build]
-    build --> push[GHA: push to GHCR]
-    push --> bump[GHA: bump tag in argocd-apps]
-    bump --> argo[ArgoCD: detect change]
-    argo --> sync[ArgoCD: sync to cluster]
-    sync --> pod[K8s: rolling restart]
+    pr[Pull request] --> ci[Tests and offline image checks]
+    main[Push to main] --> test[Tests]
+    test -->|DEV publishing enabled| build[Build and offline smoke test]
+    build --> dev[GHCR dev tag and digest record]
+    dev -->|Manual dispatch with run ID and digest| verify[Match DEV run to main]
+    verify -->|Production approval| review[GitOps pull request]
+    review -->|Explicit human merge| argo[Argo CD sync]
 ```
 
-Workflow file: [.github/workflows/build.yml](../.github/workflows/build.yml).
+Both repository variables below default to disabled when absent. Leave them unset during migration. The existing remote workflow can still publish until replaced. Never run the legacy Build & Push workflow to test this change.
 
-- `pull_request` runs only `test` (no GHCR push).
-- `push` to `main` runs `test` then `build` (gated by `needs: test`).
-- The `build` job ends with a `sed` against `apps/myaudi-api/deployment.yaml` in the `argocd-apps` repo to bump the `image:` tag to the new SHA-7. ArgoCD picks up the commit and reconciles.
+1. [DEV](../.github/workflows/build.yml) runs tests on PRs and pushes targeting main. [Image checks](../.github/workflows/image-check.yml) run on PRs and manual requests without publishing. For isolated P1.9 archives use the [lab procedure](homelab-p19.md).
+2. Only a main push in John6810/myaudi-api with repository variable `DEV_PUBLISH_ENABLED=true` can publish a candidate after tests. The development job builds once, verifies the image with networking and health checks disabled, then pushes a unique `dev-<commit>-<run>-<attempt>` tag. The summary and 14-day artifact record the registry digest. No cluster or GitOps credentials belong in DEV. DEV currently ends at candidate publication. Automatic cluster deployment remains disabled.
+3. [PROD](../.github/workflows/promote-prod.yml) requires repository variable `PROD_PROMOTION_ENABLED=true`, manual dispatch on main, an explicit confirmation, the successful DEV run ID and its exact `sha256:…` digest. The verification job checks the source workflow, repository, push event, branch, commit and result, then compares the immutable reference with the artifact from that attempt. Missing, expired or mismatched evidence blocks promotion. If main moves, validate a new candidate.
+4. After approval in the protected `production` environment, the proposal job updates only the `api` container in `apps/myaudi-api/deployment.yaml` on a new branch of John6810/argocd-apps. It checks the namespace, deployment name, one replica, Recreate, UID 1000 and a writable PVC at /data. Review external environment imports and storage separately. Unexpected manifest structure blocks the PR. No rebuild or direct write to GitOps main occurs.
+5. The final decision is the human merge of the GitOps PR. Argo CD watches main and may restart the application immediately. Require explicit authorization for live Audi traffic before merging. For rollback, revert the GitOps change via a reviewed PR to the last verified digest. Keep that image available.
 
-Image registry: `ghcr.io/john6810/myaudi-api`. Tags: `<short-sha>` plus `latest`.
+### GitHub settings required before activation
+
+- Protect both main branches, require passing checks, review workflow changes and prohibit force pushes and bypasses. Disable automatic merging for production changes. Confirm that GitOps branch or PR automations cannot deploy a proposal.
+- Restrict `development` and `production` to protected main. Configure required reviewers on `production` and verify the review actually blocks a deployment before enabling promotion. YAML alone cannot enforce the environment's reviewer policy. If reviewers are unavailable, leave promotion disabled. Choose a reviewer arrangement compatible with the team size.
+- Keep `GITOPS_PAT` only in the production environment. Remove legacy repository-wide access before activation. Limit it to Contents and Pull requests read/write on John6810/argocd-apps without branch protection bypass. DEV uses the built-in token with package write permission only in the candidate job. Never supply Audi credentials to Actions.
+- Before first activation, validate P1.9 in isolation, confirm the package visibility and permissions, and verify the live manifest path and image pull access. A successful CI run alone does not authorize an Audi connection.
+
+**Persistence:** mount a private persistent volume at `/data` writable by UID 1000. The image alone does not preserve state across replacement. A mount hides the image directory permissions: provision ownership and mode on the volume itself. Check existing mounts and migrate any prior token storage securely before rollout, or one-time approval may be needed again. The repository does not contain the live cluster manifest.
+
+Production references use `ghcr.io/john6810/myaudi-api@sha256:<digest>`.
+
+## Validate without publishing
+
+Use [image-check](../.github/workflows/image-check.yml) on an isolated Linux runner. It runs on pull requests targeting main or by manual selection once the workflow is registered on the default branch. For a separate validation repository, include only this workflow, no publishing workflow, no deployment integrations or repository secrets, and a read-only token. Do not push to production main for validation. No source upload or run is required for the local alternative.
+
+On an available Linux Docker engine with Python 3.12, from the validation worktree:
+
+```sh
+docker info --format '{{.OSType}}'  # must print linux
+docker build -t myaudi-api:p19-local .
+python scripts/validate_image.py myaudi-api:p19-local
+```
+
+The build may fetch base layers and hashed dependencies. The [validator](../scripts/validate_image.py) uses the already built image, two containers with no network, no additional capabilities, no health check and no host mounts. It creates and removes its own volume. Never provide an environment file or a real token volume. Retain the successful output alongside the source revision and image ID. A successful smoke test does not certify the permissions of a Kubernetes PVC.
 
 ## Kubernetes deployment
 

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_pr_image_cannot_publish():
     pipeline = yaml.load((ROOT / ".github/workflows/image-check.yml").read_text(), Loader=yaml.BaseLoader)
-    assert set(pipeline["on"]) == {"pull_request"}
+    assert set(pipeline["on"]) == {"pull_request", "workflow_dispatch"}
     assert pipeline["permissions"] == {"contents": "read"}
     assert set(pipeline["jobs"]) == {"image"}
     steps = pipeline["jobs"]["image"]["steps"]
@@ -21,10 +21,10 @@ def test_pr_image_cannot_publish():
     assert build["with"]["push"] == "false" and build["with"]["load"] == "true"
     command = smoke["run"]
     assert build["with"]["tags"] in command
-    assert all(flag in command for flag in (
-        "--network none", "--no-healthcheck", "--pull never", "--entrypoint python", "import server",
-    ))
+    assert "validate_image.py" in command
+    assert steps[0]["with"]["persist-credentials"] == "false"
     assert "docker push" not in command
+    assert "permissions" not in pipeline["jobs"]["image"]
 
 
 def test_runtime_dependencies_are_pinned_hashed_and_compatible():

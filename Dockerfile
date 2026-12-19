@@ -16,8 +16,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 FROM python:3.12-slim
 
 ENV PATH=/opt/venv/bin:$PATH \
+    HOME=/data \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
+
+RUN useradd --uid 1000 --user-group --create-home --home-dir "$HOME" myaudi \
+    && chmod 700 "$HOME"
 
 WORKDIR /app
 

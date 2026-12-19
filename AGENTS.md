@@ -1,5 +1,14 @@
 # Instructions pour Codex
 
+## Protection du compte Audi — accord explicite obligatoire
+
+- Aucun agent ni sous-agent ne doit contacter les services réels Audi, myAudi, VW, MBB ou CARIAD, directement ou indirectement, sans accord explicite préalable de l’utilisateur pour l’opération précise. Même une simple lecture peut consommer le quota et bloquer le compte.
+- Cela inclut la connexion, la demande de code et le renouvellement OAuth, la découverte des services, la lecture du statut ou de la position et toute commande au véhicule. Ne déclenche pas non plus ces appels via une API locale, Home Assistant, un watcher, une tâche CI, un déploiement ou un redémarrage de pod.
+- Une demande de test, de diagnostic, de lecture seule ou de déploiement ne vaut pas accord pour contacter Audi. Si un appel réel est nécessaire ou si son absence est incertaine, arrête cette étape. Indique à l’utilisateur le but, les appels prévus, leur nombre maximal et le risque pour son compte, puis attends son accord. Ne dépasse jamais la portée autorisée, y compris pour les relances automatiques.
+- Pour les tests, utilise uniquement des données et jetons fictifs, des appels simulés et un blocage des connexions sortantes du processus ou du conteneur testé. Vérifie l’isolation avant exécution. Ne monte jamais les volumes, secrets ou caches de production. Transmets ces consignes à chaque sous-agent.
+
+Pour P1.9, consulte [le guide du test isolé](docs/homelab-p19.md). Conserve HOME et le montage sur /data. La préparation se limite au rendu local. Aucun transfert, import d’image ou changement du cluster sans demande explicite. Ne réutilise jamais le stockage ou les identifiants de production pour le test.
+
 Réponds en français, sauf demande contraire. Conserve la langue et le style des fichiers modifiés.
 Lis les modules concernés et leurs tests avant de modifier le code. Respecte asyncio, les exceptions métier, les limites de requêtes et la compatibilité des véhicules.
 
@@ -31,7 +40,7 @@ Standalone Python client for the Audi Connect (myAudi) API. Connects to Audi/VW 
 ### Core modules (`audi_connect/`)
 - **`oauth.py`** - `AudiOAuth`: the OAuth2/OIDC login flow (reverse-engineered from Android myAudi app v4.31.0). Two region-gated front halves converge on a shared tail:
   1. `_fetch_login_config()` — Audi market config + OpenID Discovery (shared)
-  2. **Front half A — device-code (EU, RFC 8628)**: `login_device_code()` requests a device+user code, surfaces a verification URL for one-time manual approval (`on_verification` callback / logged), then `_poll_device_token()` polls until approved → IDK bearer. **No X-QMAuth / no Play Integrity attestation** on these requests.
+  2. **Front half A — device-code (EU, RFC 8628)**: `login_device_code()` requests a device+user code, surfaces a verification URL for one-time manual approval (`on_verification` callback only, never logged), then `_poll_device_token()` polls until approved → IDK bearer. **No X-QMAuth / no Play Integrity attestation** on these requests.
      - **Front half B — password (US/CA/CN)**: `login()` does PKCE + email/password HTML login + IDK token via code exchange (uses X-QMAuth).
   3. `_finalize_session()` — AZS (Audi) token via id_token grant, then MBB OAuth client registration + MBB (VW Group) token (shared tail, identical for both paths)
   - `uses_device_code(country)` selects the path: EU → device-code, `{US, CA, CN}` → password
@@ -207,7 +216,7 @@ POST /{vin}/heater/stop   Stop heater
 
 ## Important notes
 - Authentication is complex — reverse-engineered from the Android myAudi app v4.31.0. **EU regions use the device-code flow (RFC 8628)** since July 2026 (Audi enforces Play Integrity attestation on the old EU password/code-exchange step). US/CA/CN keep the password flow. Region gating via `uses_device_code(country)` in `oauth.py`.
-- **Device-code = one-time manual approval**: the first EU login prints/logs a `identity.vwgroup.io/oidc/device/audi?user_code=…` URL; the user opens it, signs in and approves (within `expires_in`, ~300s). After that the refresh token is persisted (`~/.audi_connect_tokens.json`) and every later session refreshes non-interactively. CLI shows the prompt (`_print_device_verification` in `main.py`); server logs it at WARNING (`server.py`). For K8s: approve once at first boot, or generate the token locally and inject the token file into the pod.
+- **Device-code = one-time manual approval**: the CLI displays the link and code only in its interactive output. Never send these details to logs or CI. The server and library log a generic warning only. For headless operation, follow [private session initialization](docs/oauth-flow.md#device-authorization-europe) before startup; use a single writer and a private persistent home.
 - The OAuth flow lives in `oauth.py`, the coordinator in `auth.py` (separated for testability)
 - Two API levels coexist: legacy (MBB/VW) and new (CARIAD) — the code supports both
 - Tokens are cached in `~/.audi_connect_tokens.json` (30-day max age, restricted permissions on Unix). On restore, stale access tokens are refreshed via the persisted refresh tokens; a manual device-code re-approval (EU) is only needed if the refresh token itself is dead (or the file is >30 days old).

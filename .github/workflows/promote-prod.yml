@@ -1,0 +1,108 @@
+name: PROD - propose a tested digest
+run-name: PROD review of DEV run ${{ inputs.dev_run_id }} at ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dev_run_id:
+        description: Successful DEV run ID for the current main commit
+        required: true
+        type: string
+      digest:
+        description: Exact sha256 digest from the DEV summary
+        required: true
+        type: string
+      confirm:
+        description: I reviewed this candidate and request a production GitOps PR
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myaudi-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'John6810/myaudi-api' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.confirm && vars.PROD_PROMOTION_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.verify.outputs.image }}
+    steps:
+      - name: Match the digest to the successful DEV run on this commit
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN: ${{ inputs.dev_run_id }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DEV_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEV_RUN" |
+            jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              select(.path == ".github/workflows/build.yml" and .event == "push"
+                and .head_branch == "main" and .head_sha == $sha
+                and .head_repository.full_name == $repo and .conclusion == "success")
+              | .run_attempt')
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
+          gh run download "$DEV_RUN" -R "$GITHUB_REPOSITORY" -n "dev-candidate-$attempt" -D "$RUNNER_TEMP/dev"
+          image="ghcr.io/john6810/myaudi-api@$DIGEST"
+          printf '%s\n' "$image" | cmp - "$RUNNER_TEMP/dev/candidate.txt"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Verified DEV run $DEV_RUN | $GITHUB_SHA | $image" >> "$GITHUB_STEP_SUMMARY"
+
+  propose:
+    needs: verify
+    if: needs.verify.result == 'success' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Prepare deployment validator
+        run: python3 -m pip install 'PyYAML>=6,<7'
+      - name: Reject stale approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: John6810/argocd-apps
+          ref: main
+          path: gitops
+          persist-credentials: false
+          token: ${{ secrets.GITOPS_PAT }}
+      - name: Validate the single production image change
+        env:
+          IMAGE: ${{ needs.verify.outputs.image }}
+        run: python3 scripts/propose_image.py gitops/apps/myaudi-api/deployment.yaml "$IMAGE"
+      - name: Open a GitOps review branch and pull request only
+        working-directory: gitops
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_PAT }}
+          IMAGE: ${{ needs.verify.outputs.image }}
+        run: |
+          set -euo pipefail
+          branch="promote/myaudi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git switch -c "$branch"
+          git add -- apps/myaudi-api/deployment.yaml
+          git -c user.name=github-actions -c user.email=actions@github.com commit -m "Promote myAudi $GITHUB_SHA"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
+          gh pr create --repo John6810/argocd-apps --base main --head "$branch" \
+            --title "Review myAudi $GITHUB_SHA" \
+            --body "Candidate $IMAGE. Check P1.9 and explicit authorization for live Audi traffic before merging. Argo CD auto-syncs main."

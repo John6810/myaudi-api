@@ -90,7 +90,9 @@ def test_read_output_keeps_requested_data(car, monkeypatch, capsys, args, expect
         assert car.vin in out and car.title in out
 
 
-def test_device_approval_stays_interactive_not_logged(car, monkeypatch, capsys, caplog):
+@pytest.mark.parametrize("interactive", [True, False])
+def test_device_approval_stays_interactive_not_logged(car, monkeypatch, capsys, caplog, interactive):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
     uri = "https://example.invalid/approve"
     code = "DEMO-CODE"
 
@@ -106,5 +108,8 @@ def test_device_approval_stays_interactive_not_logged(car, monkeypatch, capsys, 
     monkeypatch.setattr(main, "connect_and_get_vehicles", connect)
     run_cli(monkeypatch, "--country", "BE", "status", "--brief")
     out, err = capsys.readouterr()
-    assert uri in out and code in out
-    assert code not in err + caplog.text
+    for private in (uri, code):
+        assert (private in out) is interactive
+        assert private not in err + caplog.text
+    if not interactive:
+        assert "secure terminal" in err

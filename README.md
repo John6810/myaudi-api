@@ -141,10 +141,10 @@ uvicorn server:app --env-file .env --host 127.0.0.1 --port 8000
 
 ```bash
 docker build -t audi-connect .
-docker run --env-file .env -p 127.0.0.1:8000:8000 audi-connect
+docker run --env-file .env --mount type=volume,source=myaudi-home,target=/data -p 127.0.0.1:8000:8000 audi-connect
 ```
 
-For European accounts an operator must follow the first approval prompt in the server logs. Protect those logs. This example does not persist the token cache across container replacement. Use a private, persistent, writable home directory for unattended restarts.
+For European accounts, **before starting the server**, [complete approval privately with the CLI](docs/oauth-flow.md#device-authorization-europe). The server image does not include the CLI. Seed the private `myaudi-home` volume with the resulting session using a secure transfer, not build arguments or logs. Server logs never display the approval link or code. An empty volume alone cannot authorize a new account.
 
 ### Kubernetes
 
@@ -382,7 +382,10 @@ myaudi-api/
     test_observability.py  # /metrics, /ready, X-Request-ID middleware
     test_api_auth.py       # X-API-Key dependency on protected endpoints
   .github/workflows/
-    build.yml              # CI/CD: Docker build + GHCR push + GitOps update
+    build.yml              # DEV tests and optional candidate publishing
+    image-check.yml        # PR and manual checks without publishing
+    p19-build-offline.yml  # Manual private archive for the isolated lab
+    promote-prod.yml       # Manual promotion via a reviewed GitOps PR
 ```
 
 ## Tests

@@ -71,6 +71,9 @@ def _resolve_vin(args) -> str | None:
 
 def _print_device_verification(info: dict) -> None:
     """Show the one-time device-code approval prompt (EU regions)."""
+    if not sys.stdout.isatty():
+        print("Device approval required. Use the CLI in a secure terminal.", file=sys.stderr)
+        return
     url = info.get("verification_uri_complete") or info.get("verification_uri")
     print("\n" + "=" * 60)
     print("  One-time approval required (myAudi device login)")

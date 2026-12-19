@@ -54,8 +54,34 @@ class TestNotifyVerification:
         with caplog.at_level("WARNING"):
             AudiOAuth._notify_verification(info, None)
         assert "Device approval required" in caplog.text
-        # Prefers the complete URL when present
-        assert "code=ABCD-1234" in caplog.text
+        assert "ABCD-1234" not in caplog.text
+        assert "https://x/verify" not in caplog.text
+        assert not caplog.records[-1].args
+
+    @pytest.mark.asyncio
+    async def test_server_approval_private_before_filtering(self, monkeypatch):
+        import server
+
+        async def login(*args, on_verification):
+            on_verification({
+                "verification_uri": "https://private.invalid/approve",
+                "verification_uri_complete": "https://private.invalid/approve?user_code=private-marker",
+                "user_code": "private-marker",
+                "expires_in": 300,
+            })
+            return []
+
+        client = server.AudiClient()
+        client._session = MagicMock()
+        auth = MagicMock()
+        auth.login = login
+        monkeypatch.setattr(server, "AudiAuth", MagicMock(return_value=auth))
+        with patch.object(server.log, "warning") as warn:
+            assert await client.login()
+        warn.assert_called_once()
+        message, = warn.call_args.args
+        assert "approval" in message and "CLI" in message
+        assert "private" not in message and "https://" not in message
 
 
 class TestPollDeviceToken:

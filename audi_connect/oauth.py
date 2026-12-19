@@ -333,7 +333,7 @@ class AudiOAuth:
         `on_verification`, if given, is called with a dict holding
         `verification_uri`, `verification_uri_complete`, `user_code` and
         `expires_in`, so the caller can render the approval prompt. When omitted,
-        the prompt is logged at WARNING level. Returns the same token dict shape
+        only a generic warning is logged. Returns the same token dict shape
         as login().
         """
         config = await self._fetch_login_config()
@@ -389,14 +389,7 @@ class AudiOAuth:
         if on_verification is not None:
             on_verification(verification)
             return
-        target = (
-            verification.get("verification_uri_complete")
-            or verification.get("verification_uri")
-        )
-        _LOGGER.warning(
-            "Device approval required: open %s and sign in to approve (user code: %s).",
-            target, verification.get("user_code"),
-        )
+        _LOGGER.warning("Device approval required. Use the CLI in a secure terminal.")
 
     @staticmethod
     def _device_deadline(device_init: dict) -> float:

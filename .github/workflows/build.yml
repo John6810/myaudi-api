@@ -1,23 +1,26 @@
-name: Build & Push
+name: DEV - tests and candidate
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: ghcr.io/john6810/myaudi-api
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -29,49 +32,49 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
 
       - name: Run pytest
-        run: python -m pytest tests/ -v --tb=short
+        run: python -m pytest tests/ -W error -v --tb=short
 
-  build:
+  candidate:
     needs: test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'John6810/myaudi-api' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.DEV_PUBLISH_ENABLED == 'true'
+    environment: development
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          registry: ${{ env.REGISTRY }}
+          persist-credentials: false
+      - name: Build once and test without network access
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE_NAME:dev-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --platform linux/amd64 --load -t "$image" .
+          python3 scripts/validate_image.py "$image"
+          echo "CANDIDATE=$image" >> "$GITHUB_ENV"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=sha,prefix=
-            type=raw,value=latest
-
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-
-      - name: Update GitOps repo
-        env:
-          GH_TOKEN: ${{ secrets.GITOPS_PAT }}
+      - name: Record the exact digest returned by GHCR
+        shell: bash
         run: |
-          SHA_TAG=$(echo "${{ github.sha }}" | cut -c1-7)
-          git clone https://x-access-token:${GH_TOKEN}@github.com/John6810/argocd-apps.git gitops
-          cd gitops
-          sed -i "s|image: ghcr.io/john6810/myaudi-api:.*|image: ghcr.io/john6810/myaudi-api:${SHA_TAG}|" apps/myaudi-api/deployment.yaml
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
-          git add .
-          git diff --cached --quiet || (git commit -m "chore: update myaudi-api image to ${SHA_TAG}" && git push)
+          set -euo pipefail
+          docker push "$CANDIDATE" | tee "$RUNNER_TEMP/push.log"
+          digest=$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$IMAGE_NAME@$digest" > "$RUNNER_TEMP/candidate.txt"
+          echo "DEV run $GITHUB_RUN_ID | $GITHUB_SHA | $IMAGE_NAME@$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dev-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate.txt
+          if-no-files-found: error
+          retention-days: 14

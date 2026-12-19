@@ -43,7 +43,7 @@ stateDiagram-v2
 
 ## Operational notes
 
-- On first European sign-in, use the [device authorization prompt](oauth-flow.md#device-authorization-europe). Restrict access to server logs and the writable home directory. A replacement container without persistent storage may require new approval.
+- Before first European server sign-in, [initialize the session privately with the CLI](oauth-flow.md#device-authorization-europe). No approval code or URL is provided in logs. Restrict access to server logs and the writable home directory. A replacement container without persistent storage may require new approval.
 - The token store replaces the previous snapshot atomically after writing a private temporary file in the same directory. This does not coordinate concurrent writers; keep a single replica.
 - Monitor `audi_auth_refresh_total{result}` for refresh and login failures. The count depends on activity. Repeated transient failures do not justify clearing the cache.
 

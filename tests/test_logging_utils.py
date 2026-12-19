@@ -110,6 +110,20 @@ class TestRedactingFilter:
         assert "marker" not in record.getMessage()
         assert "POST" in record.getMessage() and "200" in record.getMessage()
 
+    @pytest.mark.parametrize("value", [
+        {"user_code": "private-marker", "verification_uri": "https://private-marker.invalid"},
+        {"verification_uri_complete": "https://private-marker.invalid/approval"},
+        "user code: private-marker",
+        "https://issuer.invalid/approve?code=private-marker",
+        "https://issuer.invalid/approve?x=1&USER_CODE=private-marker",
+        '{"device_code":"private-marker","user_code":"private-marker"}',
+    ])
+    def test_device_approval_details_are_redacted(self, value):
+        record = logging.LogRecord("test", 20, "", 0, "approval %s", (value,), None)
+        RedactingFilter().filter(record)
+        assert "private-marker" not in record.getMessage()
+        assert "approval" in record.getMessage()
+
     def test_split_secret_header(self):
         record = logging.LogRecord("test", 20, "", 0, "X-API-Key: %s", ("key-marker",), None)
         RedactingFilter().filter(record)

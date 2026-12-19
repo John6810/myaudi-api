@@ -290,15 +290,11 @@ class AudiClient:
             api = AudiAPI(self._session)
             self._auth = AudiAuth(api, country=AUDI_COUNTRY, spin=AUDI_SPIN, api_level=AUDI_API_LEVEL)
 
-            def _on_verification(info: dict) -> None:
-                # EU device-code flow needs a one-time manual approval. Headless
-                # server: surface the URL + code in logs so an operator can act.
-                # After approval the refresh token is persisted and reused.
-                url = info.get("verification_uri_complete") or info.get("verification_uri")
+            def _on_verification(_info: dict) -> None:
+                # The prompt is a credential, never a server diagnostic.
                 log.warning(
-                    "myAudi device approval REQUIRED — open %s and sign in "
-                    "(user code: %s). Waiting up to %ss for approval.",
-                    url, info.get("user_code"), info.get("expires_in"),
+                    "myAudi device approval required. Use the CLI in a secure terminal "
+                    "to initialize the persistent session before starting the server."
                 )
 
             vehicle_list = await self._auth.login(
@@ -568,7 +564,7 @@ async def lifespan(app: FastAPI):
 
     The initial login runs as a background task rather than blocking startup:
     for EU accounts the device-code flow can wait minutes for a one-time manual
-    approval (the URL is logged at WARNING), and blocking here would freeze the
+    approval, and blocking here would freeze the
     ASGI app — `/health`/`/ready` must stay responsive so K8s probes don't kill
     the pod mid-approval. `/ready` reports 503 until `client.authenticated` flips.
     """

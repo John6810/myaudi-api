@@ -4,9 +4,11 @@ The client uses market configuration and OpenID discovery (steps 1–3) for both
 
 ## Device authorization (Europe)
 
-1. **D1:** request a device code and a user-facing approval link. Follow the private prompt in the CLI or restricted server logs. Sign in through your browser and approve the request before the indicated deadline. Do not share the link, user code or logs.
+1. **D1:** request a device code and a user-facing approval link. Follow the CLI prompt in a private, unrecorded terminal. The server and library log only a generic warning; they cannot be used to retrieve the link or code. Sign in through your browser and approve the request before the indicated deadline. Do not share the link, user code or logs.
 2. **D2:** poll the token endpoint at the issuer’s interval. A `slow_down` response increases the interval. The deadline includes time spent presenting the prompt. Denial or expiration ends the attempt without a password fallback.
 3. After approval, complete the shared AZS and MBB exchanges (steps 10–13). Protect and persist the process home so the next run can reuse the refresh credentials. The [disk cache](auth-lifecycle.md) is valid for up to 30 days from its last save, not for the lifetime of a single access token. A missing, expired or explicitly revoked grant can require approval again.
+
+For a headless server, complete the first sign-in with the CLI from a trusted checkout outside CI. With the server stopped, securely provision the resulting session in its private writable home (`/data/.audi_connect_tokens.json` in Docker, owner UID 1000, home mode `0700`, file mode `0600`). Do not bake credentials into the image or capture terminal output. Repeat this private initialization if approval is required again; never run two writers against the same session cache.
 
 ## Password flow (US, CA and CN)
 

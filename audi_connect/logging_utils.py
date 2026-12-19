@@ -27,6 +27,7 @@ _EMAIL_PATTERN = re.compile(
 
 _PRIVATE = re.compile(
     r"""(?i)(['"]?(?:vin|position|latitude|longitude|title|device_code|spin|password|"""
+    r"""user[ _]code|verification_uri(?:_complete)?|[?&]code|"""
     r"""access_token|refresh_token|id_token|securityToken|securityPinHash|hmac|"""
     r"""client_secret|code_verifier|X-API-Key|X-Audi-Signature)['"]?\s*[:=]\s*)"""
     r"""(?:\[[^\]]*\]|\([^)]*\)|"[^"]*"|'[^']*'|[^\s,}]+)"""

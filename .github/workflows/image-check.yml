@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
 
+  workflow_dispatch:
+
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
 permissions:
   contents: read
 
@@ -11,17 +17,17 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: docker/build-push-action@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           tags: myaudi-api:pr-check
           push: false
           load: true
-      - name: Import the application without starting it
-        run: |
-          docker run --rm --pull never --network none --no-healthcheck \
-            --entrypoint python myaudi-api:pr-check -W error -c \
-            'import server; assert server.app is not None'
+      - name: Validate offline persistence without publishing
+        run: python scripts/validate_image.py myaudi-api:pr-check
