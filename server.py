@@ -410,10 +410,17 @@ class AudiClient:
                 return v
         return None
 
-    async def close(self):
-        if self._session:
-            await self._session.close()
-            self._session = None
+    async def close(self) -> None:
+        """Drop all state tied to the outgoing HTTP session."""
+        session, self._session = self._session, None
+        self.authenticated = False
+        self._auth = None
+        self.vehicles.clear()
+        self._cache.clear()
+        self.latest_actions.clear()
+        self.action_locks.clear()
+        if session is not None:
+            await session.close()
 
 
 # ---------------------------------------------------------------------------
@@ -421,9 +428,6 @@ class AudiClient:
 # ---------------------------------------------------------------------------
 client = AudiClient()
 
-
-_watcher_task: asyncio.Task | None = None
-_login_task: asyncio.Task | None = None
 
 # Date (local TZ) on which the last goodnight check fired. Used to ensure
 # a single fire per day across multiple watcher cycles. None = never fired.
@@ -557,22 +561,26 @@ async def lifespan(app: FastAPI):
     ASGI app — `/health`/`/ready` must stay responsive so K8s probes don't kill
     the pod mid-approval. `/ready` reports 503 until `client.authenticated` flips.
     """
-    global _watcher_task, _login_task
-    if not AUDI_USERNAME or not AUDI_PASSWORD:
-        log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
-    else:
-        # Go through ensure_auth (lock-protected, refresh-aware) rather than
-        # login() directly, so the initial login can't race the watcher's own
-        # ensure_auth into two concurrent device-code flows.
-        _login_task = asyncio.create_task(client.ensure_auth())
-    if WATCH_INTERVAL > 0:
-        _watcher_task = asyncio.create_task(_background_watcher())
-    yield
-    if _login_task:
-        _login_task.cancel()
-    if _watcher_task:
-        _watcher_task.cancel()
-    await client.close()
+    workers = []
+    try:
+        if not AUDI_USERNAME or not AUDI_PASSWORD:
+            log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
+        else:
+            # The auth lock keeps startup and watcher logins mutually exclusive.
+            workers.append(asyncio.create_task(client.ensure_auth()))
+        if WATCH_INTERVAL > 0:
+            workers.append(asyncio.create_task(_background_watcher()))
+        yield
+    finally:
+        for task in workers:
+            task.cancel()
+        try:
+            # Join both workers even if one already failed or was cancelled.
+            for result in await asyncio.gather(*workers, return_exceptions=True):
+                if isinstance(result, Exception):
+                    log.error("Background task failed: %s", type(result).__name__)
+        finally:
+            await client.close()
 
 
 limiter = Limiter(key_func=get_remote_address)

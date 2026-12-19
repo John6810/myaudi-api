@@ -7,7 +7,6 @@ client and actions to reach into each other's private methods:
 """
 
 import asyncio
-from typing import Optional
 from urllib.parse import urlsplit
 
 from .api import AudiAPI
@@ -35,11 +34,12 @@ class AudiEndpoints:
         self._api = api
         self._country = (country or "DE").upper()
         self._api_level = api_level
-        self._vw_token: Optional[dict] = None
+        self._vw_token: dict | None = None
         self._regions: dict[str, tuple[str, str]] = {}
         self._pending: dict[str, asyncio.Task[tuple[str, str]]] = {}
+        self._readers: dict[str, int] = {}
 
-    def set_vw_token(self, token: Optional[dict]) -> None:
+    def set_vw_token(self, token: dict | None) -> None:
         self._vw_token = token
 
     # --- URL builders (stateless) ---
@@ -67,8 +67,20 @@ class AudiEndpoints:
             return self._regions[vin]
         if vin not in self._pending:
             self._pending[vin] = asyncio.create_task(self._discover(vin))
-        # One cancelled reader must not interrupt another reader or action.
-        return await asyncio.shield(self._pending[vin])
+        task = self._pending[vin]
+        self._readers[vin] = self._readers.get(vin, 0) + 1
+        try:
+            # One cancelled reader must not interrupt another reader or action.
+            return await asyncio.shield(task)
+        finally:
+            self._readers[vin] -= 1
+            if not self._readers[vin]:
+                del self._readers[vin]
+                del self._pending[vin]
+                # Never leave a discovery using a session after its last owner exits.
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def _discover(self, vin: str) -> tuple[str, str]:
         default = "https://mal-1a.prd.ece.vwg-connect.com"
@@ -87,5 +99,3 @@ class AudiEndpoints:
         except Exception:
             # A transient fallback is shared only by this batch of callers.
             return fallback
-        finally:
-            self._pending.pop(vin, None)

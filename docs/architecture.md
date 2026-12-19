@@ -94,3 +94,7 @@ The table below covers `audi_connect/`. Public symbols are those re-exported by 
 - **OAuth flow is fragile.** It scrapes HTML login forms via `BeautifulSoup` and uses an HMAC secret extracted from the Android APK byte array. Any upstream change (form structure, X-QMAuth secret rotation, captcha rollout) breaks authentication.
 - **Async-first.** Every I/O path is `async`. Vehicle status fetch parallelises status + position + trips via `asyncio.gather()`.
 - **No database.** Tokens persist to a single JSON file. Concurrent writers (e.g. two replicas on a shared volume) would race; this is documented and intentional.
+
+### Shutdown order
+
+The application cancels and joins its startup login and watcher before closing the HTTP session, even on exceptional exit. Shared region discovery survives a single reader cancellation but is stopped and awaited when its last reader leaves. Closing the client discards session-bound vehicles, data and action tracking.
