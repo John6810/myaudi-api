@@ -25,6 +25,10 @@ class VehicleNotFoundError(AudiConnectError):
     """Raised when the requested VIN is not found."""
 
 
+class CommandResponseError(AudiConnectError):
+    """A command received success headers but its result could not be read."""
+
+
 class ActionFailedError(AudiConnectError):
     """Raised when a vehicle action (lock, climate, etc.) fails."""
 

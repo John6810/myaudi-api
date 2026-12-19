@@ -5,7 +5,7 @@ import json
 import logging
 from typing import Any
 
-from aiohttp import ClientResponse, ClientResponseError, ClientSession
+from aiohttp import ClientError, ClientResponse, ClientResponseError, ClientSession
 from aiohttp.hdrs import METH_GET
 from tenacity import (
     RetryCallState,
@@ -15,7 +15,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from .exceptions import RequestTimeoutError
+from .exceptions import CommandResponseError, RequestTimeoutError
 
 TIMEOUT = 30
 MAX_RETRIES = 3
@@ -66,11 +66,13 @@ class AudiAPI:
         rsp_wtxt: bool = False,
         *,
         single_attempt: bool = False,
+        command_ack: bool = False,
         **kwargs: Any,
     ) -> dict | bytes | ClientResponse | tuple[ClientResponse, str]:
         if single_attempt:
             # A 307/308 redirect would otherwise replay the POST outside Tenacity.
             kwargs["allow_redirects"] = False
+        reading_ack = False
         try:
             async with asyncio.timeout(TIMEOUT):
                 async with self._session.request(
@@ -86,6 +88,20 @@ class AudiAPI:
                     elif raw_contents:
                         return await response.read()
 
+                    elif command_ack and response.status in (200, 202, 204, 207):
+                        # Only final vehicle commands can omit a JSON response.
+                        # The preceding security-token exchange must stay strict.
+                        reading_ack = True
+                        if response.status == 204:
+                            return {}
+                        try:
+                            body = await response.text()
+                            if not body.strip() and response.status in (200, 202):
+                                return {}
+                            return json.loads(body)
+                        except (ClientError, OSError, ValueError) as exc:
+                            raise CommandResponseError() from exc
+
                     elif response.status in (200, 202, 207):
                         raw_body = await response.text()
                         return json.loads(raw_body)
@@ -99,6 +115,8 @@ class AudiAPI:
                         )
 
         except TimeoutError:
+            if reading_ack:
+                raise CommandResponseError() from None
             raise RequestTimeoutError(f"Request timed out after {TIMEOUT}s: {url}")
 
     async def get(self, url: str, raw_reply: bool = False, raw_contents: bool = False, **kwargs: Any) -> Any:

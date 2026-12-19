@@ -5,7 +5,7 @@ through AudiAPI down to the HTTP layer, with only the network mocked.
 """
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -226,6 +226,54 @@ class TestVehicleActionRetry:
     @pytest.fixture(autouse=True)
     def skip_backoff(self, monkeypatch):
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status,body,expected", [
+        (200, "", "sent"), (202, " ", "sent"), (204, "", "sent"),
+        (202, '{"id":', "sent_unconfirmed"),
+    ])
+    async def test_command_acknowledgement(self, api, actions, command, path, timeout_attempts,
+                                           status, body, expected, monkeypatch):
+        import server
+
+        auth = AudiAuth(api, country="DE")
+        auth._actions = actions
+        car = AudiVehicle(auth, {"vin": "DEMO"})
+        client = server.AudiClient()
+        client.vehicles = [car]
+        monkeypatch.setattr(server, "client", client)
+        invalidated = Mock(wraps=client.invalidate_cache)
+        monkeypatch.setattr(client, "invalidate_cache", invalidated)
+        url = f"https://emea.bff.cariad.digital/vehicle/v1/vehicles/DEMO/{path}"
+        with aioresponses() as mock:
+            mock.post(url, status=status, body=body, repeat=True)
+            result = await server._track_action(command, car, getattr(car, command), False)
+            assert result["status"] == expected
+            assert sum(map(len, mock.requests.values())) == 1
+            invalidated.assert_called_once_with(car)
+
+
+    @pytest.mark.asyncio
+    async def test_truncated_body_is_not_replayed(self, api, actions, command, path, timeout_attempts, monkeypatch):
+        import server
+
+        auth = AudiAuth(api, country="DE")
+        auth._actions = actions
+        car = AudiVehicle(auth, {"vin": "DEMO"})
+        client = server.AudiClient()
+        client.vehicles = [car]
+        monkeypatch.setattr(server, "client", client)
+        client.invalidate_cache = Mock()
+        client.update_vehicles = AsyncMock()
+        url = f"https://emea.bff.cariad.digital/vehicle/v1/vehicles/DEMO/{path}"
+        monkeypatch.setattr(aiohttp.ClientResponse, "text", AsyncMock(side_effect=aiohttp.ClientPayloadError()))
+        with aioresponses() as mock:
+            mock.post(url, status=202, repeat=True)
+            result = await server._track_action(command, car, getattr(car, command), True)
+            assert result["status"] == "sent_unconfirmed"
+            assert sum(map(len, mock.requests.values())) == 1
+            client.invalidate_cache.assert_called_once_with(car)
+            client.update_vehicles.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["timeout", 403, 429, "cancelled"])

@@ -74,6 +74,7 @@ from audi_connect.api import AudiAPI
 from audi_connect.auth import AudiAuth
 from audi_connect.exceptions import (
     AudiConnectError,
+    CommandResponseError,
     RefreshTokenRejected,
     RequestTimeoutError,
     SpinRequiredError,
@@ -890,6 +891,13 @@ async def _track_action(action: str, vehicle: AudiVehicle, send, confirm: bool, 
         try:
             await send()
             client.invalidate_cache(vehicle)
+        except CommandResponseError:
+            client.invalidate_cache(vehicle)
+            audi_action_total.labels(action=action, result="failure").inc()
+            return {
+                "status": "sent_unconfirmed", "action": action, "vin": vehicle.vin, **details,
+                "detail": "Incomplete response. Check vehicle state before repeating the command.",
+            }
         except (Exception, asyncio.CancelledError) as exc:
             # A lost response doesn't establish that Audi rejected the command.
             if isinstance(exc, (RequestTimeoutError, TimeoutError, ConnectionError,

@@ -264,6 +264,8 @@ command_line:
         - climatisation
 ```
 
+Empty HTTP 200/202 or 204 acknowledgements for final commands mean dispatch, not physical confirmation. A malformed or interrupted success body returns `sent_unconfirmed` and invalidates the target cache without replay. Check the actual state before repeating a command. Token exchanges still require their response data.
+
 ### Climate precision
 
 CARIAD preserves decimal Celsius inputs. Legacy MBB supports tenths (21.5 °C → 2946 decikelvin); finer values are rejected before sending (HTTP 422 or CLI error), not silently rounded.
