@@ -8,6 +8,27 @@ import yaml
 TOKEN_CLAIM = "myaudi-api-tokens"
 
 
+def private_token_volume(pod: dict, app: dict) -> bool:
+    # Resolve by claim, not just by volume name. Another alias may expose the same PVC.
+    volumes = [
+        volume for volume in pod.get("volumes", [])
+        if volume.get("persistentVolumeClaim", {}).get("claimName") == TOKEN_CLAIM
+    ]
+    if len(volumes) != 1 or volumes[0]["persistentVolumeClaim"].get("readOnly", False) is not False:
+        return False
+    name = volumes[0]["name"]
+    mounts = [m for m in app.get("volumeMounts", []) if m.get("mountPath") == "/data"]
+    if len(mounts) != 1 or mounts[0]["name"] != name or mounts[0].get("readOnly", False) is not False:
+        return False
+    for container in pod.get("initContainers", []) + pod["containers"]:
+        if container is app:
+            continue
+        # Even a read-only mount would disclose refresh tokens to another container.
+        if any(m["name"] == name for m in container.get("volumeMounts", []) + container.get("volumeDevices", [])):
+            return False
+    return True
+
+
 def check_runtime(pod: dict, expected_image: str) -> bool:
     # The tested image defaults to uid 1000 and HOME=/data.
     repository = expected_image.split("@")[0].rsplit(":", 1)[0]
@@ -18,6 +39,9 @@ def check_runtime(pod: dict, expected_image: str) -> bool:
     if len(matches) != 1 or matches[0]["image"] != expected_image:
         return False
     app = matches[0]
+    # Keep the image's explicit single-worker command. Arbitrary wrappers cannot be verified.
+    if app.get("command") or app.get("args"):
+        return False
     security = app.get("securityContext", {})
     pod_security = pod.get("securityContext", {})
     pod_uid = pod_security.get("runAsUser")
@@ -31,17 +55,12 @@ def check_runtime(pod: dict, expected_image: str) -> bool:
     uid = security.get("runAsUser", pod_security.get("runAsUser", 1000))
     if type(uid) is not int or uid != 1000 or security.get("privileged", False) is not False:
         return False
+    required = {"HOME": "/data", "WEB_CONCURRENCY": "1", "UVICORN_WORKERS": "1"}
     for entry in app.get("env", []):
-        if entry.get("name") == "HOME" and entry.get("value") != "/data":
+        key = entry.get("name")
+        if key in required and (entry.get("value") != required[key] or "valueFrom" in entry):
             return False
-    mounts = [m for m in app.get("volumeMounts", []) if m.get("mountPath") == "/data"]
-    if len(mounts) != 1 or mounts[0].get("readOnly", False) is not False:
-        return False
-    volumes = [v for v in pod.get("volumes", []) if v.get("name") == mounts[0]["name"]]
-    if len(volumes) != 1:
-        return False
-    claim = volumes[0].get("persistentVolumeClaim", {})
-    return claim.get("claimName") == TOKEN_CLAIM and claim.get("readOnly", False) is False
+    return private_token_volume(pod, app)
 
 
 def check_deployment(path: Path, expected_image: str | None = None) -> bool:
@@ -57,8 +76,16 @@ def check_manifest(deployment: dict, expected_image: str | None = None) -> bool:
         return False
     replicas = spec.get("replicas")
     strategy = spec.get("strategy")
-    if expected_image and not check_runtime(spec.get("template", {}).get("spec", {}), expected_image):
-        return False
+    if expected_image is not None or "template" in spec:
+        pod = spec.get("template", {}).get("spec", {})
+        if expected_image is None:
+            # Standalone checks still enforce the runtime constraints.
+            images = [c.get("image") for c in pod.get("containers", []) if c.get("name") == "api"]
+            if len(images) != 1 or not images[0]:
+                return False
+            expected_image = images[0]
+        if not check_runtime(pod, expected_image):
+            return False
     return (
         type(replicas) is int and replicas == 1
         and isinstance(strategy, dict) and strategy.get("type") == "Recreate"
@@ -66,4 +93,4 @@ def check_manifest(deployment: dict, expected_image: str | None = None) -> bool:
 
 
 if __name__ == "__main__" and not check_deployment(Path(sys.argv[1]), *sys.argv[2:]):
-    sys.exit(f"Expected one Recreate replica, tested image, UID 1000, compatible groups and writable {TOKEN_CLAIM} PVC.")
+    sys.exit(f"Expected one Recreate replica, single-worker image command, UID 1000, compatible groups and private writable {TOKEN_CLAIM} PVC.")

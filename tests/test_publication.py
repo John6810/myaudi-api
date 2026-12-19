@@ -134,6 +134,8 @@ def test_runtime_has_private_home_and_non_root_user():
     assert "useradd" in runtime and "--uid 1000" in runtime
     assert "chmod 700" in runtime
     assert "USER 1000" in runtime
+    cmd = json.loads(runtime.strip().splitlines()[-1].removeprefix("CMD "))
+    assert cmd == ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
 
 
 def test_only_tested_dev_candidate_is_published():
@@ -237,8 +239,11 @@ def test_change_only_production_image(tmp_path, old):
 @pytest.mark.parametrize("risk", [
     "namespace", "container", "tag", "replicas", "repository", "duplicate",
     "pod_group", "container_group", "init_group", "pod_group_container_uid", "wrong_claim",
+    "workers", "wrapper", "WEB_CONCURRENCY", "UVICORN_WORKERS", "dynamic_workers",
+    "sidecar", "init", "native_sidecar", "alias", "readonly_sidecar", "device",
 ])
 def test_unsafe_promotion_does_not_write(tmp_path, risk):
+    from scripts.check_deployment import check_manifest
     from scripts.propose_image import REPO, propose
 
     path = tmp_path / "deployment.yaml"
@@ -256,16 +261,61 @@ def test_unsafe_promotion_does_not_write(tmp_path, risk):
         pod["initContainers"] = [{"name": "init", "image": "example/init:v1", "securityContext": {"runAsGroup": 1000}}]
     if risk == "wrong_claim":
         pod["volumes"][0]["persistentVolumeClaim"]["claimName"] = "other"
+    if risk == "workers":
+        containers[0]["args"] = ["uvicorn", "server:app", "--workers", "2"]
+    if risk == "wrapper":
+        containers[0]["command"] = ["sh", "-c", "uvicorn server:app --workers=2"]
+    if risk in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
+        containers[0]["env"].append({"name": risk, "value": "2"})
+    if risk == "dynamic_workers":
+        containers[0]["env"].append({"name": "WEB_CONCURRENCY", "valueFrom": {
+            "configMapKeyRef": {"name": "config", "key": "count"},
+        }})
+    if risk in ("sidecar", "init", "native_sidecar", "alias", "readonly_sidecar", "device"):
+        mount = {"name": "state", "mountPath": "/other"}
+        helper = {"name": "helper", "image": "example/helper:v1", "volumeMounts": [mount]}
+        if risk == "alias":
+            pod["volumes"].append(dict(pod["volumes"][0], name="alias"))
+            mount["name"] = "alias"
+        if risk == "readonly_sidecar":
+            mount["readOnly"] = True
+        if risk == "device":
+            del helper["volumeMounts"]
+            helper["volumeDevices"] = [{"name": "state", "devicePath": "/dev/state"}]
+        if risk == "native_sidecar":
+            helper["restartPolicy"] = "Always"
+        if risk in ("init", "native_sidecar"):
+            pod["initContainers"] = [helper]
+        else:
+            containers.append(helper)
     containers[0]["name"] = "other" if risk == "container" else "api"
     if risk == "replicas":
         data["spec"]["replicas"] = 2
     if risk == "duplicate":
         containers.append(containers[0].copy())
+    if risk not in ("namespace", "tag", "repository"):
+        assert not check_manifest(data)
     path.write_text(yaml.safe_dump(data))
     before = path.read_bytes()
     with pytest.raises(ValueError):
         propose(path, REPO + (":latest" if risk == "tag" else "@sha256:" + "b" * 64))
     assert path.read_bytes() == before
+
+
+def test_single_worker_allows_unrelated_volumes_and_imported_environment():
+    from scripts.check_deployment import check_manifest
+
+    data = candidate("example/app:new")
+    pod = data["spec"]["template"]["spec"]
+    app = pod["containers"][0]
+    app["name"] = "api"
+    app["envFrom"] = [{"secretRef": {"name": "fixture"}}]
+    app["env"].append({"name": "WEB_CONCURRENCY", "value": "1"})
+    pod["volumes"].append({"name": "scratch", "emptyDir": {}})
+    pod["containers"].append({"name": "helper", "image": "example/helper:v1",
+                              "volumeMounts": [{"name": "scratch", "mountPath": "/tmp"}]})
+    assert check_manifest(data, "example/app:new")
+    assert check_manifest(data)
 
 
 @pytest.mark.parametrize("scope", ["pod", "container", "inherited", "fsGroup"])

@@ -4,7 +4,9 @@ How the image gets built, pushed to GHCR, and deployed to the homelab Kubernetes
 
 ## Image build
 
-The `Dockerfile` is multi-stage (PR #26): a `python:3.12-slim` builder stage installs deps into `/opt/venv` with a BuildKit pip cache mount, then the runtime stage copies just the venv plus `audi_connect/` and `server.py`. Final image runs as `USER 1000` (myaudi, private `HOME=/data`, mode 0700) and ships a `HEALTHCHECK` that hits `/health` every 30 s. Entry point: `uvicorn server:app --host 0.0.0.0 --port 8000`.
+The `Dockerfile` is multi-stage (PR #26): a `python:3.12-slim` builder stage installs deps into `/opt/venv` with a BuildKit pip cache mount, then the runtime stage copies just the venv plus `audi_connect/` and `server.py`. Final image runs as `USER 1000` (myaudi, private `HOME=/data`, mode 0700) and ships a `HEALTHCHECK` that hits `/health` every 30 s. Entry point: `uvicorn server:app --host 0.0.0.0 --port 8000 --workers 1`.
+
+**Single writer:** Keep the image command unchanged. The explicit worker count takes precedence over worker defaults imported via `envFrom`. The promotion check rejects command or argument overrides and requires any explicit `WEB_CONCURRENCY` or `UVICORN_WORKERS` setting to be the literal string `1`. Only the API container may mount the token claim. Additional volume aliases and access by sidecars or init containers (even read-only) are rejected to keep refresh tokens private.
 
 ## DEV and manual production promotion
 
