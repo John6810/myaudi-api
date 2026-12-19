@@ -3,9 +3,11 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import ClientConnectionError
 from fastapi.testclient import TestClient
 
 import server as api_module
+from audi_connect.exceptions import ActionFailedError
 from audi_connect.vehicle import AudiVehicle
 
 
@@ -98,3 +100,34 @@ def test_health_never_discloses_fleet(client_with_key, monkeypatch, authenticate
     assert client_with_key.get("/vehicles").status_code == 401
     protected = client_with_key.get("/vehicles", headers={"X-API-Key": "test-key"})
     assert protected.json()["vehicles"][0]["vin"] == car.vin
+
+
+@pytest.mark.parametrize("route,method,error", [
+    ("lock", "set_vehicle_lock", ActionFailedError), ("unlock", "set_vehicle_lock", ActionFailedError),
+    ("climate/start", "start_climate_control", ActionFailedError), ("climate/stop", "stop_climate_control", ActionFailedError),
+    ("heater/start", "start_preheater", ActionFailedError), ("heater/stop", "stop_preheater", ActionFailedError),
+    ("unlock", "set_vehicle_lock", ClientConnectionError),
+    ("heater/start", "start_preheater", OSError),
+])
+def test_action_failure_does_not_echo_backend(client_with_key, monkeypatch, route, method, error):
+    auth = AsyncMock()
+    getattr(auth, method).side_effect = error("https://example.invalid/private-marker")
+    client = api_module.AudiClient()
+    client.ensure_auth = AsyncMock(return_value=True)
+    client.vehicles = [AudiVehicle(auth, {"vin": "demo"})]
+    monkeypatch.setattr(api_module, "client", client)
+    monkeypatch.setattr(api_module.limiter, "enabled", False)
+    response = client_with_key.post(f"/demo/{route}", headers={"X-API-Key": "test-key"})
+    assert response.status_code == 500
+    assert "private-marker" not in response.text
+    assert "vehicle state" in response.json()["detail"]
+    getattr(auth, method).assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["/status?vin=private-query", "/last-parked"])
+def test_not_found_does_not_echo_inventory(client_with_key, monkeypatch, path):
+    car = AudiVehicle(AsyncMock(), {"vin": "private-inventory"})
+    monkeypatch.setattr(api_module.client, "vehicles", [car])
+    response = client_with_key.get(path, headers={"X-API-Key": "test-key"})
+    assert response.status_code == 404
+    assert "private-" not in response.text

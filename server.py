@@ -658,8 +658,7 @@ async def _require_auth():
 def _get_vehicle_or_404(vin: str) -> AudiVehicle:
     vehicle = client.get_vehicle(vin)
     if not vehicle:
-        available = [v.vin for v in client.vehicles]
-        raise HTTPException(status_code=404, detail=f"VIN '{vin}' not found. Available: {', '.join(available)}")
+        raise HTTPException(status_code=404, detail="Vehicle not found")
     return vehicle
 
 
@@ -787,7 +786,7 @@ async def get_last_parked(
     if not has_coordinates(pos):
         raise HTTPException(
             status_code=404,
-            detail=f"No parking position available for VIN {vehicle.vin} (vehicle may be moving or fetch failed)",
+            detail="No parking position available (vehicle may be moving or fetch failed)",
         )
 
     lat = pos["latitude"]
@@ -801,6 +800,9 @@ async def get_last_parked(
     }
 
 
+_ACTION_FAILURE_DETAIL = "Command outcome uncertain. Check vehicle state before repeating the command."
+
+
 # --- Lock / Unlock ---
 @app.post("/{vin}/lock", dependencies=[Depends(require_api_key)])
 @limiter.limit("5/minute")
@@ -811,8 +813,8 @@ async def lock_vehicle(request: Request, vin: str, confirm: bool = Query(False, 
         return await _track_action("lock", vehicle, vehicle.lock, confirm)
     except SpinRequiredError:
         raise HTTPException(status_code=400, detail="S-PIN not configured")
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 @app.post("/{vin}/unlock", dependencies=[Depends(require_api_key)])
@@ -824,8 +826,8 @@ async def unlock_vehicle(request: Request, vin: str, confirm: bool = Query(False
         return await _track_action("unlock", vehicle, vehicle.unlock, confirm)
     except SpinRequiredError:
         raise HTTPException(status_code=400, detail="S-PIN not configured")
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 # --- Climate ---
@@ -840,8 +842,8 @@ async def start_climate(request: Request, vin: str, temp: float = Query(21.0, ge
     vehicle = _get_vehicle_or_404(vin)
     try:
         return await _track_action("climate_start", vehicle, lambda: vehicle.start_climatisation(temp_c=temp), confirm, temperature=temp)
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 @app.post("/{vin}/climate/stop", dependencies=[Depends(require_api_key)])
@@ -851,8 +853,8 @@ async def stop_climate(request: Request, vin: str, confirm: bool = Query(False))
     vehicle = _get_vehicle_or_404(vin)
     try:
         return await _track_action("climate_stop", vehicle, vehicle.stop_climatisation, confirm)
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 # --- Heater ---
@@ -863,8 +865,8 @@ async def start_heater(request: Request, vin: str, duration: int = Query(30, ge=
     vehicle = _get_vehicle_or_404(vin)
     try:
         return await _track_action("heater_start", vehicle, lambda: vehicle.start_preheater(duration=duration), confirm, duration=duration)
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 @app.post("/{vin}/heater/stop", dependencies=[Depends(require_api_key)])
@@ -874,8 +876,8 @@ async def stop_heater(request: Request, vin: str, confirm: bool = Query(False)):
     vehicle = _get_vehicle_or_404(vin)
     try:
         return await _track_action("heater_stop", vehicle, vehicle.stop_preheater, confirm)
-    except AudiConnectError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except (AudiConnectError, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=500, detail=_ACTION_FAILURE_DETAIL) from None
 
 
 async def _track_action(action: str, vehicle: AudiVehicle, send, confirm: bool, **details):

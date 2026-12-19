@@ -268,6 +268,8 @@ command_line:
 
 Empty HTTP 200/202 or 204 acknowledgements for final commands mean dispatch, not physical confirmation. A malformed or interrupted success body returns `sent_unconfirmed` and invalidates the target cache without replay. Check the actual state before repeating a command. Token exchanges still require their response data.
 
+Action failures use a generic HTTP 500 `detail` rather than upstream response text. A failure is not proof of rejection. Vehicle and parking lookup errors no longer echo identifiers or list the fleet. Use authenticated `GET /vehicles` for inventory.
+
 ### Climate precision
 
 CARIAD preserves decimal Celsius inputs. Legacy MBB supports tenths (21.5 °C → 2946 decikelvin); finer values are rejected before sending (HTTP 422 or CLI error), not silently rounded.
