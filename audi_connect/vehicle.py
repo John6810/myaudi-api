@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import Optional
 
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from aiohttp import ClientResponseError
 
 from .auth import AudiAuth
@@ -14,6 +15,13 @@ from .utils import parse_int, parse_float
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _retryable_action_error(error: BaseException) -> bool:
+    if isinstance(error, ClientResponseError):
+        return 500 <= error.status < 600
+    return isinstance(error, (RequestTimeoutError, ConnectionError, OSError))
+
+
 # Retry config for IDEMPOTENT vehicle actions only (lock, climate-stop,
 # heater-stop). End state is the same whether applied once or N times.
 # Non-idempotent actions (unlock, climate-start, heater-start) are NOT
@@ -22,7 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 _idempotent_action_retry = retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=1, min=2, max=10),
-    retry=retry_if_exception_type((RequestTimeoutError, ConnectionError, OSError, ClientResponseError)),
+    retry=retry_if_exception(_retryable_action_error),
     reraise=True,
     before_sleep=lambda rs: _LOGGER.warning("Action failed, retrying (attempt %d)...", rs.attempt_number),
 )
@@ -57,6 +65,7 @@ class AudiVehicle:
 
         # Data storage
         self._vehicle_data: Optional[VehicleDataResponse] = None
+        self.status_available = False
         self._position: Optional[dict] = None
         self._position_failed: bool = False
         self._trip_shortterm: Optional[TripDataResponse] = None
@@ -78,9 +87,13 @@ class AudiVehicle:
                 _LOGGER.error("Fetch task %d failed: %s", i, result)
 
     async def _fetch_vehicle_data(self) -> None:
+        self.status_available = False
         try:
             raw_data = await self._auth.get_stored_vehicle_data(self.vin)
-            self._vehicle_data = VehicleDataResponse(raw_data)
+            parsed = VehicleDataResponse(raw_data)
+            if parsed.data_fields or parsed.states:
+                self._vehicle_data = parsed
+                self.status_available = True
         except Exception as e:
             _LOGGER.error("Failed to get vehicle data: %s", e)
 
@@ -563,6 +576,48 @@ class AudiVehicle:
         return self._trip_longterm
 
     # --- Actions ---
+
+    def action_observation(self, action: str) -> tuple[datetime | None, bool | None]:
+        """Return the domain capture time and whether it proves the target state."""
+        if not self._vehicle_data:
+            return None, None
+        if action in ("lock", "unlock"):
+            if self._vehicle_data.duplicate_doors:
+                return None, None
+            field = self._get_field("LOCK_STATE_LEFT_FRONT_DOOR")
+            stamp = field.measure_time if field else None
+            # The legacy doors_trunk_status defaults to Locked on missing data.
+            status = self.lock_status
+            matches = None
+            if status in ("locked", "unlocked") and self.closure_status == "closed":
+                matches = status == ("locked" if action == "lock" else "unlocked")
+        else:
+            domain, _, operation = action.partition("_")
+            state = self._vehicle_data.thermal_states.get(domain, {})
+            stamp = state.get("measure_time")
+            value = state.get("value")
+            active = ("heating", "cooling", "ventilation") if domain == "climate" else ("heating",)
+            matches = None
+            if value == "off" or value in active:
+                matches = (value in active) == (operation == "start")
+        try:
+            captured = datetime.fromisoformat(stamp)
+        except (TypeError, ValueError):
+            return None, None
+        return (captured, matches) if captured.tzinfo else (None, None)
+
+    def confirmation_status(
+        self, action: str, sent_at: datetime, previous: datetime | None, now: datetime
+    ) -> str:
+        """Only a new, explicit observation can confirm or contradict a command."""
+        captured, matches = self.action_observation(action)
+        if (
+            matches is None or captured is None
+            or not sent_at < captured <= now
+            or (previous is not None and captured <= previous)
+        ):
+            return "sent_unconfirmed"
+        return "confirmed" if matches else "pending"
 
     @_idempotent_action_retry
     async def lock(self) -> None:

@@ -4,17 +4,24 @@ import json
 import logging
 import asyncio
 from typing import Any, Optional, Union
-from asyncio import TimeoutError, CancelledError
 from aiohttp import ClientSession, ClientResponse, ClientResponseError
 from aiohttp.hdrs import METH_GET
 
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import RetryCallState, retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from .exceptions import RequestTimeoutError
 
 TIMEOUT = 30
 MAX_RETRIES = 3
 _LOGGER = logging.getLogger(__name__)
+_transport_error = retry_if_exception_type((RequestTimeoutError, ConnectionError, OSError))
+
+
+def _retry_transport_failure(state: RetryCallState) -> bool:
+    # Only the vehicle layer knows which physical commands are safe to repeat.
+    if state.kwargs.get("single_attempt"):
+        return False
+    return _transport_error(state)
 
 
 class AudiAPI:
@@ -39,7 +46,7 @@ class AudiAPI:
     @retry(
         stop=stop_after_attempt(MAX_RETRIES),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type((RequestTimeoutError, ConnectionError, OSError)),
+        retry=_retry_transport_failure,
         reraise=True,
     )
     async def request(
@@ -51,8 +58,13 @@ class AudiAPI:
         raw_reply: bool = False,
         raw_contents: bool = False,
         rsp_wtxt: bool = False,
+        *,
+        single_attempt: bool = False,
         **kwargs: Any,
     ) -> Union[dict, bytes, ClientResponse, tuple[ClientResponse, str]]:
+        if single_attempt:
+            # A 307/308 redirect would otherwise replay the POST outside Tenacity.
+            kwargs["allow_redirects"] = False
         try:
             async with asyncio.timeout(TIMEOUT):
                 async with self._session.request(
@@ -80,8 +92,6 @@ class AudiAPI:
                             message=response.reason,
                         )
 
-        except CancelledError:
-            raise RequestTimeoutError(f"Request cancelled/timed out: {url}")
         except TimeoutError:
             raise RequestTimeoutError(f"Request timed out after {TIMEOUT}s: {url}")
 

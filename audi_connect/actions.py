@@ -57,6 +57,7 @@ class AudiVehicleActions:
                     vin, "access/" + ("lock" if lock else "unlock")
                 ),
                 headers=headers, data=json.dumps({"spin": self._spin}),
+                single_attempt=True,
             )
             return
 
@@ -75,6 +76,7 @@ class AudiVehicleActions:
                 action="lock" if lock else "unlock",
             ),
             headers=headers, data=None,
+            single_attempt=True,
         )
 
     async def start_climate_control(self, vin: str, temp_c: float = 21.0) -> None:
@@ -97,6 +99,7 @@ class AudiVehicleActions:
                 "POST",
                 self._endpoints.cariad_url_for_vin(vin, "climatisation/start"),
                 headers=headers, data=data,
+                single_attempt=True,
             )
         else:
             # Legacy MBB API expects temperature in deciKelvin:
@@ -124,6 +127,7 @@ class AudiVehicleActions:
                     type=self._type, country=self._country, vin=vin.upper(),
                 ),
                 headers=headers, data=data,
+                single_attempt=True,
             )
 
     async def stop_climate_control(self, vin: str) -> None:
@@ -134,6 +138,7 @@ class AudiVehicleActions:
                 "POST",
                 self._endpoints.cariad_url_for_vin(vin, "climatisation/stop"),
                 headers=headers, data=None,
+                single_attempt=True,
             )
         else:
             data = '{"action":{"type": "stopClimatisation"}}'
@@ -145,6 +150,7 @@ class AudiVehicleActions:
                     type=self._type, country=self._country, vin=vin.upper(),
                 ),
                 headers=headers, data=data,
+                single_attempt=True,
             )
 
     async def start_preheater(self, vin: str, duration: int = 30) -> None:
@@ -160,6 +166,7 @@ class AudiVehicleActions:
             "POST",
             self._endpoints.cariad_url_for_vin(vin, "auxiliaryheating/start"),
             headers=headers, data=data,
+            single_attempt=True,
         )
 
     async def stop_preheater(self, vin: str) -> None:
@@ -174,6 +181,7 @@ class AudiVehicleActions:
             "POST",
             self._endpoints.cariad_url_for_vin(vin, "auxiliaryheating/stop"),
             headers=headers, data=None,
+            single_attempt=True,
         )
 
     # --- Security helpers ---
@@ -214,6 +222,7 @@ class AudiVehicleActions:
                 home=await self._endpoints.home_region_setter(vin.upper())
             ),
             headers=headers, data=json.dumps(data),
+            single_attempt=True,
         )
         return body["securityToken"]
 

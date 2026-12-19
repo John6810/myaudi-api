@@ -4,17 +4,22 @@ These tests exercise the real code path from AudiVehicleClient/AudiVehicleAction
 through AudiAPI down to the HTTP layer, with only the network mocked.
 """
 
-import json
+import asyncio
+from unittest.mock import AsyncMock
+
+import aiohttp
 import pytest
 import pytest_asyncio
-import aiohttp
 from aioresponses import aioresponses
+from yarl import URL
 
-from audi_connect.api import AudiAPI
-from audi_connect.client import AudiVehicleClient
 from audi_connect.actions import AudiVehicleActions
+from audi_connect.api import AudiAPI
+from audi_connect.auth import AudiAuth
+from audi_connect.client import AudiVehicleClient
 from audi_connect.endpoints import AudiEndpoints
 from audi_connect.exceptions import RequestTimeoutError
+from audi_connect.vehicle import AudiVehicle
 
 
 @pytest_asyncio.fixture
@@ -194,7 +199,86 @@ class TestActionsIntegration:
             await actions.stop_preheater("wautest")
 
 
+@pytest.mark.parametrize("command, path, timeout_attempts", [
+    ("lock", "access/lock", 3),
+    ("unlock", "access/unlock", 1),
+    ("start_climatisation", "climatisation/start", 1),
+    ("stop_climatisation", "climatisation/stop", 3),
+    ("start_preheater", "auxiliaryheating/start", 1),
+    ("stop_preheater", "auxiliaryheating/stop", 3),
+])
+class TestVehicleActionRetry:
+    """Count actual POSTs across both the vehicle and transport retry layers."""
+
+    @pytest.fixture(autouse=True)
+    def skip_backoff(self, monkeypatch):
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["timeout", 403, 429, "cancelled"])
+    async def test_post_attempts(self, api, actions, command, path, timeout_attempts, failure):
+        auth = AudiAuth(api, country="DE")
+        auth._actions = actions
+        vehicle = AudiVehicle(auth, {"vin": "WAUTEST"})
+        url = f"https://emea.bff.cariad.digital/vehicle/v1/vehicles/WAUTEST/{path}"
+
+        def cancel_request(url, **kwargs):
+            raise asyncio.CancelledError
+
+        with aioresponses() as m:
+            if failure == "timeout":
+                m.post(url, exception=TimeoutError(), repeat=True)
+                expected_error = RequestTimeoutError
+            elif failure == "cancelled":
+                m.post(url, callback=cancel_request, repeat=True)
+                expected_error = asyncio.CancelledError
+            else:
+                m.post(url, status=failure, repeat=True)
+                expected_error = aiohttp.ClientResponseError
+
+            with pytest.raises(expected_error) as exc:
+                await getattr(vehicle, command)()
+            if isinstance(failure, int):
+                assert exc.value.status == failure
+            assert len(m.requests[("POST", URL(url))]) == (timeout_attempts if failure == "timeout" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [307, 308])
+async def test_no_action_redirect(actions, status):
+    url = "https://emea.bff.cariad.digital/vehicle/v1/vehicles/DEMO/access/unlock"
+    with aioresponses() as mock:
+        mock.post(url, status=status, headers={"Location": "https://example.com/redirect"})
+        mock.post("https://example.com/redirect", payload={})
+        with pytest.raises(aiohttp.ClientResponseError) as error:
+            await actions.set_vehicle_lock("DEMO", lock=False)
+        assert error.value.status == status
+        assert mock.requests[("POST", URL(url))][0].kwargs["allow_redirects"] is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_start_timeout_is_not_replayed(actions, monkeypatch):
+    monkeypatch.setattr(actions, "_api_level", 0)
+    monkeypatch.setattr(actions._endpoints, "home_region", AsyncMock(return_value="https://example.com"))
+    url = "https://example.com/fs-car/bs/climatisation/v1/Audi/DE/vehicles/DEMO/climater/actions"
+    with aioresponses() as mock:
+        mock.post(url, exception=TimeoutError(), repeat=True)
+        with pytest.raises(RequestTimeoutError):
+            await actions.start_climate_control("DEMO")
+        assert len(mock.requests[("POST", URL(url))]) == 1
+
+
 class TestAPIRetry:
+    @pytest.mark.asyncio
+    async def test_get_stops_after_three_timeouts(self, api, monkeypatch):
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        url = "https://example.com/test"
+        with aioresponses() as m:
+            m.get(url, exception=TimeoutError(), repeat=True)
+            with pytest.raises(RequestTimeoutError):
+                await api.get(url)
+            assert len(m.requests[("GET", URL(url))]) == 3
+
     @pytest.mark.asyncio
     async def test_retry_on_timeout(self, api):
         """Verify that the low-level API retries on timeout."""

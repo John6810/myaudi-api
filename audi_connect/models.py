@@ -109,8 +109,14 @@ class VehicleDataResponse:
         self._try_append_state(data, "plugledColor", -1, ["charging", "plugStatus", "value", "ledColor"])
 
         # Climate
-        self._try_append_state(data, "climatisationState", -1, ["climatisation", "auxiliaryHeatingStatus", "value", "climatisationState"])
-        self._try_append_state(data, "climatisationState", -1, ["climatisation", "climatisationStatus", "value", "climatisationState"])
+        # Preserve the legacy combined state, but keep the sources distinct for
+        # confirmations: cabin cooling is not evidence of auxiliary heating.
+        self.thermal_states = {}
+        for domain, section in (("heater", "auxiliaryHeatingStatus"), ("climate", "climatisationStatus")):
+            path = ["climatisation", section, "value", "climatisationState"]
+            state = self._try_append_state(data, "climatisationState", -1, path)
+            if state:
+                self.thermal_states[domain] = state
         self._try_append_state(data, "remainingClimatisationTime", -1, ["climatisation", "climatisationStatus", "value", "remainingClimatisationTime_min"])
 
         # Build O(1) indexes from the lists. The lists remain authoritative
@@ -148,22 +154,30 @@ class VehicleDataResponse:
                     "tsCarCaptured": ts,
                 }))
 
-    def _try_append_state(self, json_data: dict, name: str, ts_offset: int, loc: list[str]) -> None:
+    def _try_append_state(self, json_data: dict, name: str, ts_offset: int, loc: list[str]) -> Optional[dict]:
         val = self._get_from_json(json_data, loc)
         if val is not None:
             ts_loc = loc[:ts_offset] + ["carCapturedTimestamp"]
             ts = self._get_from_json(json_data, ts_loc)
             if ts:
-                self.states.append({"name": name, "value": val, "measure_time": ts})
+                state = {"name": name, "value": val, "measure_time": ts}
+                self.states.append(state)
+                return state
+        return None
 
     def _append_door_state(self, data: dict) -> None:
         doors = get_attr(data, "access.accessStatus.value.doors", [])
         ts = get_attr(data, "access.accessStatus.value.carCapturedTimestamp")
+        seen = set()
+        self.duplicate_doors = False
         for door in doors:
             status = door.get("status", [])
             name = door.get("name", "")
             if name + "Lock" not in self.OLDAPI_MAPPING:
                 continue
+            if name in seen:
+                self.duplicate_doors = True
+            seen.add(name)
             states = set(status)
             if "unsupported" not in states:
                 lock_name = self.OLDAPI_MAPPING[name + "Lock"]

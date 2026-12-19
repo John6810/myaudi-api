@@ -11,6 +11,7 @@ import logging
 import sys
 import os
 import webbrowser
+from datetime import UTC, datetime
 
 from dotenv import load_dotenv
 
@@ -18,6 +19,7 @@ from audi_connect.connection import create_session, connect_and_get_vehicles
 from audi_connect.watcher import check_vehicles
 from audi_connect.exceptions import (
     AudiConnectError,
+    VehicleNotFoundError,
     AuthenticationError,
     SpinRequiredError,
     CountryNotSupportedError,
@@ -70,17 +72,24 @@ def _print_device_verification(info: dict) -> None:
     print("  you won't need to do this again).\n")
 
 
-async def for_each_vehicle(args, callback):
-    """Helper: connect, filter by VIN, and call callback for each vehicle."""
+async def for_each_vehicle(args, callback, *, single=False):
+    """Resolve the entire selection before dispatching a physical command."""
     async with create_session() as session:
         auth, vehicles = await connect_and_get_vehicles(
             session, args.username, args.password, args.country, args.spin, args.api_level,
             on_verification=_print_device_verification,
         )
         target_vin = _resolve_vin(args)
-        for vehicle in vehicles:
-            if target_vin and vehicle.vin.upper() != target_vin.upper():
-                continue
+        selected = [
+            vehicle for vehicle in vehicles
+            if not target_vin or vehicle.vin.upper() == target_vin.upper()
+        ]
+        if single:
+            if args.vin == "" or not selected:
+                raise VehicleNotFoundError("No matching vehicle. Check --vin or AUDI_DEFAULT_VIN.")
+            if len(selected) != 1:
+                raise AudiConnectError("Select exactly one vehicle with --vin or AUDI_DEFAULT_VIN.")
+        for vehicle in selected:
             await callback(vehicle, args)
 
 
@@ -145,36 +154,36 @@ async def cmd_position(args):
     await for_each_vehicle(args, _show_position)
 
 
-async def cmd_lock(args):
-    """Lock the vehicle."""
-    async def _lock(vehicle, args):
-        print(f"Locking {vehicle.title} ({vehicle.vin})...")
-        await vehicle.lock()
-        print("Lock command sent!")
+async def _access_command(args, action):
+    async def send(vehicle, args):
+        print(f"{action.capitalize()}ing {vehicle.title} ({vehicle.vin})...")
+        previous = vehicle.action_observation(action)[0] if args.confirm else None
+        sent_at = datetime.now(UTC)
+        if action == "lock":
+            await vehicle.lock()
+        else:
+            await vehicle.unlock()
+        print(f"{action.capitalize()} command sent!")
         if args.confirm:
             print("Waiting for confirmation...")
             await asyncio.sleep(5)
             await vehicle.update()
-            status = vehicle.doors_trunk_status
-            print(f"Vehicle status: {status}")
+            status = vehicle.confirmation_status(action, sent_at, previous, datetime.now(UTC))
+            print(f"Confirmation: {status}")
+            if status != "sent_unconfirmed":
+                print(f"Vehicle status: {vehicle.doors_trunk_status}")
 
-    await for_each_vehicle(args, _lock)
+    await for_each_vehicle(args, send, single=True)
+
+
+async def cmd_lock(args):
+    """Lock the vehicle."""
+    await _access_command(args, "lock")
 
 
 async def cmd_unlock(args):
     """Unlock the vehicle."""
-    async def _unlock(vehicle, args):
-        print(f"Unlocking {vehicle.title} ({vehicle.vin})...")
-        await vehicle.unlock()
-        print("Unlock command sent!")
-        if args.confirm:
-            print("Waiting for confirmation...")
-            await asyncio.sleep(5)
-            await vehicle.update()
-            status = vehicle.doors_trunk_status
-            print(f"Vehicle status: {status}")
-
-    await for_each_vehicle(args, _unlock)
+    await _access_command(args, "unlock")
 
 
 async def cmd_climate_start(args):
@@ -185,7 +194,7 @@ async def cmd_climate_start(args):
         await vehicle.start_climatisation(temp_c=temp)
         print("Climate control command sent!")
 
-    await for_each_vehicle(args, _start)
+    await for_each_vehicle(args, _start, single=True)
 
 
 async def cmd_climate_stop(args):
@@ -195,7 +204,7 @@ async def cmd_climate_stop(args):
         await vehicle.stop_climatisation()
         print("Climate stop command sent!")
 
-    await for_each_vehicle(args, _stop)
+    await for_each_vehicle(args, _stop, single=True)
 
 
 async def cmd_heater_start(args):
@@ -206,7 +215,7 @@ async def cmd_heater_start(args):
         await vehicle.start_preheater(duration=duration)
         print("Heater command sent!")
 
-    await for_each_vehicle(args, _start)
+    await for_each_vehicle(args, _start, single=True)
 
 
 async def cmd_heater_stop(args):
@@ -216,7 +225,7 @@ async def cmd_heater_stop(args):
         await vehicle.stop_preheater()
         print("Heater stop command sent!")
 
-    await for_each_vehicle(args, _stop)
+    await for_each_vehicle(args, _stop, single=True)
 
 
 async def cmd_watch(args):
