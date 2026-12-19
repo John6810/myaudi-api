@@ -426,6 +426,22 @@ class AudiVehicle:
         return None
 
     @property
+    def sensor_access(self) -> tuple[bool | None, bool | None]:
+        """Return doors locked and ordinary windows closed for Home Assistant."""
+        if not self.status_available or not self._vehicle_data:
+            return None, None
+        locked = None
+        if not self._vehicle_data.duplicate_doors:
+            locked = {"locked": True, "open": False, "unlocked": False}.get(self._access_status())
+        if self._vehicle_data.duplicate_windows:
+            return locked, None
+        windows = (self.front_left_window_open, self.front_right_window_open,
+                   self.rear_left_window_open, self.rear_right_window_open)
+        if True in windows:
+            return locked, False
+        return locked, None if None in windows else True
+
+    @property
     def access_state(self) -> dict[str, object]:
         """Return structured, tri-state vehicle access information."""
         return {

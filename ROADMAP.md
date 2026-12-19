@@ -26,7 +26,7 @@ Suivi des avertissements de test : le mock de résolution régionale respecte le
 - [x] **P1.5 — Confidentialité et webhooks.** Vérifier les logs formatés, la signature sur les octets transmis, le mode sans secret et zéro transfert sur 307/308. Redirections désactivées et diagnostics minimisés. 490 tests validés avec `-W error`.
 - [x] **P1.6 — Région MBB.** Deux lectures concurrentes partagent une découverte ; après échec, un nouvel essai peut remplacer le repli. Découverte mutualisée par véhicule, y compris si un lecteur annule. 498 tests validés avec `-W error`.
 - [x] **P1.7 — Réponses partielles.** Avec sections et statuts nuls, préserver les mesures valides et laisser les autres inconnues. Mesures partielles préservées, accès structuré inconnu sans confirmation, trajets sélectionnés en temps linéaire. 522 tests validés avec `-W error`.
-- [ ] **P1.8 — Home Assistant.** Inverser la flotte simulée ; respecter le véhicule configuré et ne pas annoncer un verrouillage si coffre déverrouillé ou état inconnu.
+- [x] **P1.8 — Home Assistant.** Inverser la flotte simulée ; respecter le véhicule configuré et ne pas annoncer un verrouillage si coffre déverrouillé ou état inconnu. Sélection configurée, sortie JSON seule et états à trois valeurs, doublons compris. 541 tests validés avec `-W error`.
 - [ ] **P1.9 — Docker et publication.** Tester l’import et la persistance fictive sous l’UID de production ; aucune promotion hors branche autorisée, une seule réplique.
 
 ## P2 — Améliorations

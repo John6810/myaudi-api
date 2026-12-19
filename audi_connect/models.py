@@ -219,10 +219,16 @@ class VehicleDataResponse:
     def _append_window_state(self, data: dict) -> None:
         windows = get_attr(data, "access.accessStatus.value.windows", [])
         ts = get_attr(data, "access.accessStatus.value.carCapturedTimestamp")
+        seen = set()
+        self.duplicate_windows = False
         for window in windows if isinstance(windows, list) else ():
             if not isinstance(window, dict) or not isinstance(window.get("name"), str):
                 continue
             name = window["name"]
+            if name in ("frontLeft", "frontRight", "rearLeft", "rearRight"):
+                if name in seen:
+                    self.duplicate_windows = True
+                seen.add(name)
             status = window.get("status")
             if not isinstance(status, list) or not all(isinstance(s, str) for s in status):
                 continue

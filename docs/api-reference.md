@@ -91,7 +91,7 @@ Windows and sunroof do not affect `state` or whether the vehicle can accept a lo
 
 `doors_trunk` is a **legacy combined value** retained for compatibility. It can be `Open`, `Closed`, or `Locked` and must not be treated as a pure lock state; use `access` for new integrations.
 
-The Home Assistant sensor, server goodnight check, and action-confirmation logic continue to use legacy compatibility fields in this release. Migrating those consumers to structured access state is intentionally deferred to a separate change so this API addition does not alter their behavior.
+Home Assistant uses structured access telemetry. Action confirmations require fresh evidence from the relevant domain, not the legacy summary.
 
 ### `GET /brief`
 
@@ -209,7 +209,11 @@ python main.py watch --interval 1800
 
 `ha_sensor.py` runs the full connect+update cycle once and prints a JSON object to stdout. It is meant to be wired as a Home Assistant `command_line` sensor.
 
-The script reads the same environment variables as the CLI (loaded from `.env` next to the script). It always queries the **first** vehicle returned by `connect_and_get_vehicles()` — no VIN selection.
+Set `AUDI_DEFAULT_VIN` for a stable selection across fleet reordering. Matching ignores case and surrounding configuration whitespace; missing or duplicate matches fail without updating another vehicle. Without this setting the first vehicle is retained for compatibility (empty fleet: `{}`). Unavailable status produces a generic JSON error and exit 1. GPS failure alone leaves coordinates null.
+
+`doors_locked` requires all four doors and the liftgate to be explicitly closed and locked. `windows_closed` covers the four ordinary windows, not the roof. Both fields can be JSON `null` when evidence is incomplete; do not treat unknown or stale data as secure.
+
+The script reads the same environment variables as the CLI (loaded from `.env` next to the script). Duplicate door or ordinary window records make the respective sensor field unknown.
 
 Fields in the JSON: `vin`, `model`, `mileage`, `range`, `battery_soc`, `charging_state`, `plug_state`, `latitude`, `longitude`, `doors_locked`, `windows_closed`, `climatisation`. On error, prints `{"error": "<message>"}` and exits 1.
 

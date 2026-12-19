@@ -26,6 +26,8 @@ async def connect_and_get_vehicles(
     spin: Optional[str] = None,
     api_level: int = 1,
     on_verification=None,
+    *,
+    quiet: bool = False,
 ) -> tuple[AudiAuth, list[AudiVehicle]]:
     """Authenticate to Audi Connect and return (auth, vehicles).
 
@@ -35,11 +37,12 @@ async def connect_and_get_vehicles(
     api = AudiAPI(session)
     auth = AudiAuth(api, country=country, spin=spin, api_level=api_level)
 
-    print("Connecting to Audi Connect...")
+    if not quiet:
+        print("Connecting to Audi Connect...")
     vehicle_list = await auth.login(username, password, on_verification=on_verification)
-    print("Connected!\n")
-
-    print(f"{len(vehicle_list)} vehicle(s) found\n")
+    if not quiet:
+        print("Connected!\n")
+        print(f"{len(vehicle_list)} vehicle(s) found\n")
 
     vehicles = [AudiVehicle(auth, v_info) for v_info in vehicle_list]
     return auth, vehicles
