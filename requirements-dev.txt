@@ -3,7 +3,7 @@ pytest
 pytest-asyncio
 aioresponses
 httpx
-httpx2>=2.0.0
+httpx2>=2.18.1
 pytest-cov
 PyYAML>=6,<7
 ruff
