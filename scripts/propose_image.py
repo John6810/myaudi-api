@@ -5,12 +5,10 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
-
 if __package__:
-    from .check_deployment import check_manifest
+    from .check_deployment import check_manifest, deployment_documents
 else:
-    from check_deployment import check_manifest
+    from check_deployment import check_manifest, deployment_documents
 
 REPO = "ghcr.io/john6810/myaudi-api"
 
@@ -21,7 +19,8 @@ def propose(path: Path, image: str) -> None:
     if any(p.is_symlink() for p in (path, *path.parents)):
         raise ValueError("Unexpected symlink in manifest path")
     text = path.read_bytes().decode("utf-8")
-    original = yaml.safe_load(text)
+    docs = deployment_documents(text)
+    original = docs[-1]
     meta = original.get("metadata", {})
     if meta.get("name") != "myaudi-api" or meta.get("namespace") != "myaudi-api":
         raise ValueError("Unexpected deployment name or namespace")
@@ -37,7 +36,7 @@ def propose(path: Path, image: str) -> None:
     # Preserve comments, CRLF and quotes. Refuse ambiguous or templated manifests.
     pattern = r"""(?m)^([ \t]*(?:-\s+)?image:[ \t]*(['"]?))""" + re.escape(current) + r"""(?=\2[ \t]*(?:#.*)?\r?$)"""
     updated, count = re.subn(pattern, lambda m: m[1] + image, text)
-    if count != 1 or yaml.safe_load(updated) != expected:
+    if count != 1 or deployment_documents(updated) != [*docs[:-1], expected]:
         raise ValueError("Expected exactly one image replacement")
     if not check_manifest(expected, image):
         raise ValueError("Invalid production candidate")

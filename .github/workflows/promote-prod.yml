@@ -89,7 +89,11 @@ jobs:
       - name: Validate the single production image change
         env:
           IMAGE: ${{ needs.verify.outputs.image }}
-        run: python3 scripts/propose_image.py gitops/apps/myaudi-api/deployment.yaml "$IMAGE"
+        run: |
+          set -euo pipefail
+          manifest=gitops/apps/myaudi-api/deployment.yaml
+          python3 scripts/propose_image.py "$manifest" "$IMAGE"
+          python3 scripts/check_deployment.py "$manifest" "$IMAGE"
       - name: Open a GitOps review branch and pull request only
         working-directory: gitops
         shell: bash
