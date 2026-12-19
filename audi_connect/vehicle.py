@@ -3,15 +3,21 @@
 import asyncio
 import logging
 from datetime import datetime
-from typing import Optional
+from time import monotonic
 
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from aiohttp import ClientResponseError
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from .auth import AudiAuth
 from .exceptions import ActionFailedError, RequestTimeoutError
-from .models import VehicleDataResponse, TripDataResponse, LockState, DoorState, WindowState
-from .utils import parse_int, parse_float
+from .models import (
+    DoorState,
+    LockState,
+    TripDataResponse,
+    VehicleDataResponse,
+    WindowState,
+)
+from .utils import parse_float, parse_int
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,24 +70,29 @@ class AudiVehicle:
             self.model_year = vehicle_info["vehicle"]["core"]["modelYear"]
 
         # Data storage
-        self._vehicle_data: Optional[VehicleDataResponse] = None
+        self._vehicle_data: VehicleDataResponse | None = None
         self.status_available = False
-        self._position: Optional[dict] = None
+        self._position: dict | None = None
         self._position_failed: bool = True  # No successful position request yet.
-        self._trip_shortterm: Optional[TripDataResponse] = None
-        self._trip_longterm: Optional[TripDataResponse] = None
+        self._trip_shortterm: TripDataResponse | None = None
+        self._trip_longterm: TripDataResponse | None = None
 
-    async def update(self) -> None:
-        """Fetch all vehicle data from the API in parallel."""
+        self.trip_read_failed = False
+        self._trip_retry_at: dict[str, float] = {}
+
+    async def update(self, *, status: bool = True, position: bool = True, trips: bool = True) -> None:
+        """Fetch requested domains in parallel; default to the full dashboard."""
         _LOGGER.info("Updating vehicle data...")
-
-        results = await asyncio.gather(
-            self._fetch_vehicle_data(),
-            self._fetch_position(),
-            self._fetch_trip("shortTerm"),
-            self._fetch_trip("longTerm"),
-            return_exceptions=True,
-        )
+        tasks = []
+        if status:
+            tasks.append(self._fetch_vehicle_data())
+        if position:
+            tasks.append(self._fetch_position())
+        if trips:
+            self.trip_read_failed = False
+            tasks.extend(self._fetch_trip(kind) for kind in ("shortTerm", "longTerm")
+                         if monotonic() >= self._trip_retry_at.get(kind, 0))
+        results = await asyncio.gather(*tasks, return_exceptions=True)
         for i, result in enumerate(results):
             if isinstance(result, Exception):
                 _LOGGER.error("Fetch task %d failed: %s", i, type(result).__name__)
@@ -107,6 +118,10 @@ class AudiVehicle:
             self._position_failed = True
 
     async def _fetch_trip(self, kind: str) -> None:
+        if kind == "shortTerm":
+            self._trip_shortterm = None
+        else:
+            self._trip_longterm = None
         try:
             trip_data = await self._auth.get_tripdata(self.vin, kind)
             container = trip_data.get("tripDataList") if isinstance(trip_data, dict) else None
@@ -117,49 +132,57 @@ class AudiVehicle:
                     self._trip_shortterm = trip
                 else:
                     self._trip_longterm = trip
+        except ClientResponseError as exc:
+            if exc.status == 403:
+                # The legacy service is not provisioned on some EVs.
+                self._trip_retry_at[kind] = monotonic() + 24 * 3600
+            else:
+                self.trip_read_failed = True
+            _LOGGER.debug("Trip request failed: HTTP %d", exc.status)
         except Exception as e:
+            self.trip_read_failed = True
             _LOGGER.debug("Failed to get %s trip data: %s", kind, type(e).__name__)
 
-    def _get_field(self, name: str) -> Optional[object]:
+    def _get_field(self, name: str) -> object | None:
         return self._vehicle_data.get_field(name) if self._vehicle_data else None
 
-    def _get_state(self, name: str) -> Optional[dict]:
+    def _get_state(self, name: str) -> dict | None:
         return self._vehicle_data.get_state(name) if self._vehicle_data else None
 
-    def _get_legacy_access_field(self, name: str) -> Optional[object]:
+    def _get_legacy_access_field(self, name: str) -> object | None:
         return self._vehicle_data.get_legacy_access_field(name) if self._vehicle_data else None
 
     # --- Vehicle info ---
 
     @property
-    def mileage(self) -> Optional[int]:
+    def mileage(self) -> int | None:
         field = self._get_field("UTC_TIME_AND_KILOMETER_STATUS")
         return parse_int(field.value) if field else None
 
     @property
-    def range_km(self) -> Optional[int]:
+    def range_km(self) -> int | None:
         field = self._get_field("TOTAL_RANGE")
         return parse_int(field.value) if field else None
 
     @property
-    def tank_level(self) -> Optional[int]:
+    def tank_level(self) -> int | None:
         field = self._get_field("TANK_LEVEL_IN_PERCENTAGE")
         return parse_int(field.value) if field else None
 
     @property
-    def oil_level(self) -> Optional[int]:
+    def oil_level(self) -> int | None:
         field = self._get_field("OIL_LEVEL_DIPSTICKS_PERCENTAGE")
         return parse_int(field.value) if field else None
 
     @property
-    def adblue_range(self) -> Optional[int]:
+    def adblue_range(self) -> int | None:
         field = self._get_field("ADBLUE_RANGE")
         return parse_int(field.value) if field else None
 
     # --- Position ---
 
     @property
-    def position(self) -> Optional[dict]:
+    def position(self) -> dict | None:
         if self._position and "data" in self._position:
             data = self._position["data"]
             return {
@@ -182,7 +205,7 @@ class AudiVehicle:
 
     # --- Doors and locks ---
 
-    def _lock_state(self, field_name: str) -> Optional[bool]:
+    def _lock_state(self, field_name: str) -> bool | None:
         """Return True/False only for an explicit locked/unlocked value."""
         field = self._get_field(field_name)
         if field is None:
@@ -193,7 +216,7 @@ class AudiVehicle:
             return False
         return None
 
-    def _open_state(self, field_name: str) -> Optional[bool]:
+    def _open_state(self, field_name: str) -> bool | None:
         """Return True/False only for an explicit open/closed value."""
         field = self._get_field(field_name)
         if field is None:
@@ -204,7 +227,7 @@ class AudiVehicle:
             return False
         return None
 
-    def _window_open_state(self, field_name: str) -> Optional[bool]:
+    def _window_open_state(self, field_name: str) -> bool | None:
         """Return True/False only for an explicit open/closed window value."""
         field = self._get_field(field_name)
         if field is None:
@@ -216,67 +239,67 @@ class AudiVehicle:
         return None
 
     @property
-    def front_left_door_locked(self) -> Optional[bool]:
+    def front_left_door_locked(self) -> bool | None:
         return self._lock_state("LOCK_STATE_LEFT_FRONT_DOOR")
 
     @property
-    def front_right_door_locked(self) -> Optional[bool]:
+    def front_right_door_locked(self) -> bool | None:
         return self._lock_state("LOCK_STATE_RIGHT_FRONT_DOOR")
 
     @property
-    def rear_left_door_locked(self) -> Optional[bool]:
+    def rear_left_door_locked(self) -> bool | None:
         return self._lock_state("LOCK_STATE_LEFT_REAR_DOOR")
 
     @property
-    def rear_right_door_locked(self) -> Optional[bool]:
+    def rear_right_door_locked(self) -> bool | None:
         return self._lock_state("LOCK_STATE_RIGHT_REAR_DOOR")
 
     @property
-    def front_left_door_open(self) -> Optional[bool]:
+    def front_left_door_open(self) -> bool | None:
         return self._open_state("OPEN_STATE_LEFT_FRONT_DOOR")
 
     @property
-    def front_right_door_open(self) -> Optional[bool]:
+    def front_right_door_open(self) -> bool | None:
         return self._open_state("OPEN_STATE_RIGHT_FRONT_DOOR")
 
     @property
-    def rear_left_door_open(self) -> Optional[bool]:
+    def rear_left_door_open(self) -> bool | None:
         return self._open_state("OPEN_STATE_LEFT_REAR_DOOR")
 
     @property
-    def rear_right_door_open(self) -> Optional[bool]:
+    def rear_right_door_open(self) -> bool | None:
         return self._open_state("OPEN_STATE_RIGHT_REAR_DOOR")
 
     @property
-    def liftgate_locked(self) -> Optional[bool]:
+    def liftgate_locked(self) -> bool | None:
         return self._lock_state("LOCK_STATE_TRUNK_LID")
 
     @property
-    def liftgate_open(self) -> Optional[bool]:
+    def liftgate_open(self) -> bool | None:
         return self._open_state("OPEN_STATE_TRUNK_LID")
 
     @property
-    def front_left_window_open(self) -> Optional[bool]:
+    def front_left_window_open(self) -> bool | None:
         return self._window_open_state("STATE_LEFT_FRONT_WINDOW")
 
     @property
-    def front_right_window_open(self) -> Optional[bool]:
+    def front_right_window_open(self) -> bool | None:
         return self._window_open_state("STATE_RIGHT_FRONT_WINDOW")
 
     @property
-    def rear_left_window_open(self) -> Optional[bool]:
+    def rear_left_window_open(self) -> bool | None:
         return self._window_open_state("STATE_LEFT_REAR_WINDOW")
 
     @property
-    def rear_right_window_open(self) -> Optional[bool]:
+    def rear_right_window_open(self) -> bool | None:
         return self._window_open_state("STATE_RIGHT_REAR_WINDOW")
 
     @property
-    def sunroof_open(self) -> Optional[bool]:
+    def sunroof_open(self) -> bool | None:
         return self._window_open_state("STATE_SUN_ROOF_MOTOR_COVER")
 
     @property
-    def roof_cover_open(self) -> Optional[bool]:
+    def roof_cover_open(self) -> bool | None:
         return self._window_open_state("STATE_ROOF_COVER_WINDOW")
 
     def _is_door_unlocked(self, field_name: str) -> bool:
@@ -316,7 +339,7 @@ class AudiVehicle:
         return self._is_door_open("OPEN_STATE_HOOD")
 
     @property
-    def hood_open_state(self) -> Optional[bool]:
+    def hood_open_state(self) -> bool | None:
         return self._open_state("OPEN_STATE_HOOD")
 
     @property
@@ -403,7 +426,7 @@ class AudiVehicle:
         return "unlocked"
 
     @property
-    def secure(self) -> Optional[bool]:
+    def secure(self) -> bool | None:
         """Return whether access closures, glazing, and sunroof are secure."""
         access_status = self._access_status()
         locked = (
@@ -492,104 +515,104 @@ class AudiVehicle:
     # --- Maintenance ---
 
     @property
-    def service_inspection_days(self) -> Optional[int]:
+    def service_inspection_days(self) -> int | None:
         field = self._get_field("MAINTENANCE_INTERVAL_TIME_TO_INSPECTION")
         return parse_int(field.value) if field else None
 
     @property
-    def service_inspection_km(self) -> Optional[int]:
+    def service_inspection_km(self) -> int | None:
         field = self._get_field("MAINTENANCE_INTERVAL_DISTANCE_TO_INSPECTION")
         return parse_int(field.value) if field else None
 
     @property
-    def oil_change_days(self) -> Optional[int]:
+    def oil_change_days(self) -> int | None:
         field = self._get_field("MAINTENANCE_INTERVAL_TIME_TO_OIL_CHANGE")
         return parse_int(field.value) if field else None
 
     @property
-    def oil_change_km(self) -> Optional[int]:
+    def oil_change_km(self) -> int | None:
         field = self._get_field("MAINTENANCE_INTERVAL_DISTANCE_TO_OIL_CHANGE")
         return parse_int(field.value) if field else None
 
     # --- Engine / Range ---
 
     @property
-    def car_type(self) -> Optional[str]:
+    def car_type(self) -> str | None:
         state = self._get_state("carType")
         return state["value"] if state else None
 
     @property
-    def primary_engine_type(self) -> Optional[str]:
+    def primary_engine_type(self) -> str | None:
         state = self._get_state("engineTypeFirstEngine")
         return state["value"] if state else None
 
     @property
-    def primary_engine_range(self) -> Optional[int]:
+    def primary_engine_range(self) -> int | None:
         state = self._get_state("primaryEngineRange")
         return parse_int(state["value"]) if state else None
 
     @property
-    def secondary_engine_type(self) -> Optional[str]:
+    def secondary_engine_type(self) -> str | None:
         state = self._get_state("engineTypeSecondEngine")
         return state["value"] if state else None
 
     @property
-    def secondary_engine_range(self) -> Optional[int]:
+    def secondary_engine_range(self) -> int | None:
         state = self._get_state("secondaryEngineRange")
         return parse_int(state["value"]) if state else None
 
     # --- Charging (EV/PHEV) ---
 
     @property
-    def state_of_charge(self) -> Optional[int]:
+    def state_of_charge(self) -> int | None:
         state = self._get_state("stateOfCharge")
         return parse_int(state["value"]) if state else None
 
     @property
-    def charging_state(self) -> Optional[str]:
+    def charging_state(self) -> str | None:
         state = self._get_state("chargingState")
         return state["value"] if state else None
 
     @property
-    def charging_mode(self) -> Optional[str]:
+    def charging_mode(self) -> str | None:
         state = self._get_state("chargeMode")
         return state["value"] if state else None
 
     @property
-    def charging_power(self) -> Optional[float]:
+    def charging_power(self) -> float | None:
         state = self._get_state("chargingPower")
         return parse_float(state["value"]) if state else None
 
     @property
-    def remaining_charging_time(self) -> Optional[int]:
+    def remaining_charging_time(self) -> int | None:
         state = self._get_state("remainingChargingTime")
         return parse_int(state["value"]) if state else None
 
     @property
-    def plug_state(self) -> Optional[str]:
+    def plug_state(self) -> str | None:
         state = self._get_state("plugState")
         return state["value"] if state else None
 
     @property
-    def plug_lock_state(self) -> Optional[str]:
+    def plug_lock_state(self) -> str | None:
         state = self._get_state("plugLockState")
         return state["value"] if state else None
 
     # --- Climate ---
 
     @property
-    def climatisation_state(self) -> Optional[str]:
+    def climatisation_state(self) -> str | None:
         state = self._get_state("climatisationState")
         return state["value"] if state else None
 
     # --- Trip data ---
 
     @property
-    def trip_shortterm(self) -> Optional[TripDataResponse]:
+    def trip_shortterm(self) -> TripDataResponse | None:
         return self._trip_shortterm
 
     @property
-    def trip_longterm(self) -> Optional[TripDataResponse]:
+    def trip_longterm(self) -> TripDataResponse | None:
         return self._trip_longterm
 
     # --- Actions ---

@@ -93,6 +93,8 @@ Windows and sunroof do not affect `state` or whether the vehicle can accept a lo
 
 Home Assistant uses structured access telemetry. Action confirmations require fresh evidence from the relevant domain, not the legacy summary.
 
+Cold reads: position and last parking request GPS only; brief, watcher and Home Assistant request status and GPS; full status and confirmed REST actions also request both trip histories. Fresh domains are reused independently. Failed trip reads clear the previous trip and back off for 15 minutes; a 403 suppresses that vehicle’s affected history for 24 hours or until its client is recreated.
+
 ### `GET /brief`
 
 - Auth: `X-API-Key`.

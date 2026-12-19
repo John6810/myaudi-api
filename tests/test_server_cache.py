@@ -61,7 +61,10 @@ async def test_only_selected_vehicle_is_read(fleet, route):
         assert exc.value.status_code == 404
     else:
         await route.__wrapped__(None, vin="first")
-    assert (reads(first), reads(second)) == (1, 0)
+    assert reads(first) == int(route in (server.get_status, server.get_brief))
+    assert reads(second) == 0
+    first._auth.get_stored_position.assert_awaited_once()
+    assert first._auth.get_tripdata.await_count == (2 if route is server.get_status else 0)
     with pytest.raises(HTTPException) as exc:
         await route.__wrapped__(None, vin="missing")
     assert exc.value.status_code == 404
@@ -232,3 +235,61 @@ async def test_valid_parking_position_survives_status_failure(fleet):
     first._auth.get_stored_position.return_value = {"lat": 1, "lon": 2}
     result = await server.get_last_parked.__wrapped__(None, vin=None)
     assert result["vin"] == first.vin
+
+
+@pytest.mark.asyncio
+async def test_progressive_reads_only_fill_missing_domains(fleet):
+    client, first, _, clock = fleet
+    await server.get_position.__wrapped__(None, vin=first.vin)
+    assert client.cache_age is None and reads(first) == 0
+    await server.get_brief.__wrapped__(None, vin=first.vin)
+    assert reads(first) == 1 and not first._auth.get_tripdata.await_count
+    await server.get_status.__wrapped__(None, vin=first.vin)
+    assert first._auth.get_tripdata.await_count == 2
+    first._auth.get_stored_position.assert_awaited_once()
+    clock.return_value += server.DATA_CACHE_TTL
+    await server.get_position.__wrapped__(None, vin=first.vin)
+    assert reads(first) == 1
+    await server.get_status.__wrapped__(None, vin=first.vin)
+    assert reads(first) == 2 and first._auth.get_stored_position.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_trip_forbidden_is_temporarily_scoped_to_vehicle_and_kind(fleet, monkeypatch):
+    from aiohttp import ClientResponseError
+    from audi_connect import vehicle
+
+    _, first, second, clock = fleet
+    monkeypatch.setattr(vehicle, "monotonic", clock, raising=False)
+
+    async def trips(vin, kind):
+        if kind == "shortTerm":
+            raise ClientResponseError(None, (), status=403)
+        return {}
+
+    first._auth.get_tripdata.side_effect = trips
+    await first.update()
+    await first.update()
+    await second.update()
+    assert first._auth.get_tripdata.await_count == 3
+    assert second._auth.get_tripdata.await_count == 2
+    clock.return_value += 86400
+    await first.update()
+    assert first._auth.get_tripdata.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_failed_trip_does_not_republish_old_trip(fleet):
+    client, car, _, clock = fleet
+    car._auth.get_tripdata.return_value = {"tripDataList": {"tripData": [{"mileage": 11}]}}
+    await client.update_vehicles(vehicles=[car])
+    assert car.trip_shortterm.mileage == 11
+    clock.return_value += server.DATA_CACHE_TTL
+    car._auth.get_tripdata.side_effect = TimeoutError()
+    await client.update_vehicles(vehicles=[car])
+    assert car.trip_shortterm is car.trip_longterm is None
+    clock.return_value += server.MIN_WATCH_INTERVAL
+    car._auth.get_tripdata.side_effect = None
+    await client.update_vehicles(vehicles=[car])
+    assert car.trip_shortterm.mileage == 11
+    assert reads(car) == 2

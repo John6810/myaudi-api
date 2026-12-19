@@ -38,7 +38,7 @@ async def get_vehicle_data() -> dict:
             return {}
 
         vehicle = vehicles[0]
-        await vehicle.update()
+        await vehicle.update(trips=False)
         if not vehicle.status_available:
             raise AudiConnectError("Vehicle status unavailable")
 

@@ -4,27 +4,27 @@ Audi Connect - Standalone connection script
 Based on https://github.com/audiconnect/audi_connect_ha/
 """
 
-import asyncio
 import argparse
+import asyncio
 import getpass
 import logging
-import sys
 import os
+import sys
 import webbrowser
 from datetime import UTC, datetime
 
 from dotenv import load_dotenv
 
-from audi_connect.connection import create_session, connect_and_get_vehicles
-from audi_connect.watcher import check_vehicles
+from audi_connect.connection import connect_and_get_vehicles, create_session
 from audi_connect.exceptions import (
     AudiConnectError,
-    VehicleNotFoundError,
     AuthenticationError,
-    SpinRequiredError,
     CountryNotSupportedError,
     RequestTimeoutError,
+    SpinRequiredError,
+    VehicleNotFoundError,
 )
+from audi_connect.watcher import check_vehicles
 
 load_dotenv()
 
@@ -79,7 +79,7 @@ def _print_device_verification(info: dict) -> None:
 async def for_each_vehicle(args, callback, *, single=False):
     """Resolve the entire selection before dispatching a physical command."""
     async with create_session() as session:
-        auth, vehicles = await connect_and_get_vehicles(
+        _, vehicles = await connect_and_get_vehicles(
             session, args.username, args.password, args.country, args.spin, args.api_level,
             on_verification=_print_device_verification,
         )
@@ -100,7 +100,7 @@ async def for_each_vehicle(args, callback, *, single=False):
 async def cmd_status(args):
     """Display vehicle status (full or brief)."""
     async def _show_status(vehicle, args):
-        await vehicle.update()
+        await vehicle.update(trips=not args.brief)
 
         if args.brief:
             brief = vehicle.get_brief()
@@ -137,7 +137,7 @@ async def cmd_status(args):
 async def cmd_position(args):
     """Display vehicle position."""
     async def _show_position(vehicle, args):
-        await vehicle.update()
+        await vehicle.update(status=False, trips=False)
         pos = vehicle.position
 
         print(f"Vehicle: {vehicle.title} ({vehicle.vin})")
@@ -171,7 +171,7 @@ async def _access_command(args, action):
         if args.confirm:
             print("Waiting for confirmation...")
             await asyncio.sleep(5)
-            await vehicle.update()
+            await vehicle.update(position=False, trips=False)
             status = vehicle.confirmation_status(action, sent_at, previous, datetime.now(UTC))
             print(f"Confirmation: {status}")
             if status != "sent_unconfirmed":
@@ -262,7 +262,7 @@ async def cmd_watch(args):
         print("[!] Vehicle update failed.")
 
     async with create_session() as session:
-        auth, vehicles = await connect_and_get_vehicles(
+        _, vehicles = await connect_and_get_vehicles(
             session, args.username, args.password, args.country, args.spin, args.api_level,
             on_verification=_print_device_verification,
         )
@@ -284,10 +284,11 @@ async def _send_webhook(url: str, vehicle, state: dict, changes: dict) -> None:
 
     Signs with HMAC-SHA256 over the raw body when AUDI_WEBHOOK_SECRET is set.
     """
-    import aiohttp
     import hashlib
     import hmac
     import json
+
+    import aiohttp
     payload = {
         "event": "state_change",
         "vin": vehicle.vin,

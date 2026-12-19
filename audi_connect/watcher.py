@@ -1,8 +1,7 @@
 """Vehicle state watcher — shared logic for CLI watch mode and API background polling."""
 
 import logging
-from datetime import datetime
-from typing import Optional, Callable, Awaitable
+from typing import Awaitable, Callable
 
 from .vehicle import AudiVehicle
 
@@ -30,10 +29,10 @@ def diff_states(prev: dict, current: dict) -> dict[str, dict]:
 async def check_vehicles(
     vehicles: list[AudiVehicle],
     prev_states: dict[str, dict],
-    on_change: Optional[Callable[[AudiVehicle, dict, dict], Awaitable[None]]] = None,
-    on_initial: Optional[Callable[[AudiVehicle, dict], Awaitable[None]]] = None,
-    on_error: Optional[Callable[[AudiVehicle, Exception], Awaitable[None]]] = None,
-    target_vin: Optional[str] = None,
+    on_change: Callable[[AudiVehicle, dict, dict], Awaitable[None]] | None = None,
+    on_initial: Callable[[AudiVehicle, dict], Awaitable[None]] | None = None,
+    on_error: Callable[[AudiVehicle, Exception], Awaitable[None]] | None = None,
+    target_vin: str | None = None,
     *,
     refresh: bool = True,
 ) -> None:
@@ -54,7 +53,7 @@ async def check_vehicles(
 
         try:
             if refresh:
-                await vehicle.update()
+                await vehicle.update(trips=False)
         except Exception as e:
             _LOGGER.error("Update failed: %s", type(e).__name__)
             if on_error:

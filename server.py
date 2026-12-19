@@ -46,8 +46,8 @@ import hashlib
 import hmac
 import json
 import logging
-import re
 import os
+import re
 import secrets
 import ssl
 import time
@@ -56,7 +56,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Optional
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -66,20 +65,20 @@ from fastapi.responses import JSONResponse
 from prometheus_client import Counter, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi import Limiter
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from audi_connect.api import AudiAPI
 from audi_connect.auth import AudiAuth
-from audi_connect.vehicle import AudiVehicle
-from audi_connect.watcher import check_vehicles
 from audi_connect.exceptions import (
     AudiConnectError,
     RefreshTokenRejected,
     RequestTimeoutError,
     SpinRequiredError,
 )
+from audi_connect.vehicle import AudiVehicle
+from audi_connect.watcher import check_vehicles
 
 # ---------------------------------------------------------------------------
 # Config
@@ -151,6 +150,7 @@ for _h in logging.getLogger().handlers:
     _h.addFilter(RequestIdFilter())
 
 from audi_connect.logging_utils import RedactingFilter
+
 logging.getLogger("uvicorn.access").addFilter(RedactingFilter())
 logging.getLogger("uvicorn.error").addFilter(RedactingFilter())
 for _h in logging.getLogger().handlers:
@@ -204,18 +204,24 @@ audi_backend_request_duration_seconds = Histogram(
 # Audi Connect Client (cached auth, fully async)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
-class _CacheEntry:
+class _Read:
     updated: float | None
-    next_read: float | None  # None marks invalidation, not a completed read.
-    position_available: bool = False
+    next_read: float
+
+
+@dataclass(frozen=True)
+class _CacheEntry:
+    status: _Read | None = None
+    position: _Read | None = None
+    trips: _Read | None = None
 
 
 class AudiClient:
     """Async API client for Audi Connect with cached authentication."""
 
     def __init__(self):
-        self._session: Optional[aiohttp.ClientSession] = None
-        self._auth: Optional[AudiAuth] = None
+        self._session: aiohttp.ClientSession | None = None
+        self._auth: AudiAuth | None = None
         self.vehicles: list[AudiVehicle] = []
         self.authenticated = False
         self._auth_time = 0.0
@@ -315,69 +321,73 @@ class AudiClient:
         times = []
         for vehicle in self.vehicles:
             entry = self._cache.get(vehicle)
-            if not entry or entry.updated is None:
+            if not entry or not entry.status or entry.status.updated is None:
                 return None
-            times.append(entry.updated)
+            times.append(entry.status.updated)
         return int(monotonic() - min(times)) if times else None
 
     async def update_vehicles(
         self, force: bool = False, *, vehicles: list[AudiVehicle] | None = None,
-        position_only: bool = False,
+        position_only: bool = False, brief: bool = False,
     ) -> set[AudiVehicle]:
-        """Refresh due vehicles and report those missing the requested data."""
+        """Coalesce concurrent reads independently for each requested domain."""
         targets = self.vehicles if vehicles is None else vehicles
-        # A forced poll can reuse a refresh completed while waiting for the lock.
-        before = {v: self._cache.get(v) for v in targets}
-        now = monotonic()
-        if not force and all(
-            entry and entry.updated is not None and entry.next_read is not None and now < entry.next_read
-            for entry in before.values()
-        ):
-            audi_cache_operation_total.labels(operation="hit").inc()
-            return set()
+        domains = ("position",) if position_only else ("status", "position") if brief else ("status", "position", "trips")
+        before = {v: self._cache.get(v, _CacheEntry()) for v in targets}
+
+        def due(vehicle, entry, domain):
+            read = getattr(entry, domain)
+            return read is None or (
+                read is getattr(before[vehicle], domain) and (force or monotonic() >= read.next_read)
+            )
+
+        def missing():
+            failed = set()
+            for vehicle in targets:
+                entry = self._cache.get(vehicle)
+                if not entry or not entry.position or (
+                    not position_only and (not entry.status or entry.status.updated is None)
+                ):
+                    failed.add(vehicle)
+            return failed
+
+        if not any(due(v, entry, key) for v, entry in before.items() for key in domains):
+            unavailable = missing()
+            audi_cache_operation_total.labels(operation="backoff" if unavailable else "hit").inc()
+            return unavailable
         async with self._update_lock:
             started = monotonic()
             fetched = False
             for vehicle in targets:
                 if vehicle not in self.vehicles:
                     continue
-                entry = self._cache.get(vehicle)
-                if entry is not None and entry.next_read is not None:
-                    if entry is not before[vehicle]:
-                        continue
-                    if not force and monotonic() < entry.next_read:
-                        continue
-
+                entry = self._cache.get(vehicle, _CacheEntry())
+                needed = {key for key in domains if due(vehicle, entry, key)}
+                if not needed:
+                    continue
                 fetched = True
-                # Don't serve a mutable vehicle during its own forced refresh.
-                pending = _CacheEntry(None, None)
+                pending = _CacheEntry()
                 self._cache[vehicle] = pending
-                position_available = False
                 try:
-                    await vehicle.update()
-                    success = vehicle.status_available
-                    position_available = vehicle.position is not None
+                    await vehicle.update(status="status" in needed, position="position" in needed,
+                                         trips="trips" in needed)
                 except Exception as exc:
                     log.error("Vehicle update failed: %s", type(exc).__name__)
-                    success = False
-
-                # Invalidation replaces the entry even when the cache was cold.
+                    continue
                 if self._cache.get(vehicle) is not pending:
                     continue
                 now = monotonic()
-                if success:
-                    self._cache[vehicle] = _CacheEntry(now, now + DATA_CACHE_TTL)
-                else:
-                    # Do not retry on every REST request during an outage.
-                    self._cache[vehicle] = _CacheEntry(None, now + MIN_WATCH_INTERVAL, position_available)
-
-            unavailable = set()
-            for vehicle in targets:
-                cached = self._cache.get(vehicle)
-                if cached is None or (
-                    cached.updated is None and not (position_only and cached.position_available)
-                ):
-                    unavailable.add(vehicle)
+                fresh = _Read(now, now + DATA_CACHE_TTL)
+                failed = _Read(None, now + MIN_WATCH_INTERVAL)
+                status = fresh if vehicle.status_available else failed
+                position = fresh if vehicle.position is not None or vehicle.is_moving else failed
+                trips = failed if vehicle.trip_read_failed else fresh
+                self._cache[vehicle] = _CacheEntry(
+                    status if "status" in needed else entry.status,
+                    position if "position" in needed else entry.position,
+                    trips if "trips" in needed else entry.trips,
+                )
+            unavailable = missing()
             operation = "miss" if fetched else "backoff" if unavailable else "hit"
             audi_cache_operation_total.labels(operation=operation).inc()
             if fetched:
@@ -389,9 +399,9 @@ class AudiClient:
         audi_cache_operation_total.labels(operation="invalidate").inc()
         for target in self.vehicles:
             if vehicle is None or target.vin.upper() == vehicle.vin.upper():
-                self._cache[target] = _CacheEntry(None, None)
+                self._cache[target] = _CacheEntry()
 
-    def get_vehicle(self, vin: str) -> Optional[AudiVehicle]:
+    def get_vehicle(self, vin: str) -> AudiVehicle | None:
         """Find a vehicle by VIN (case-insensitive)."""
         for v in self.vehicles:
             if v.vin.upper() == vin.upper():
@@ -410,8 +420,8 @@ class AudiClient:
 client = AudiClient()
 
 
-_watcher_task: Optional[asyncio.Task] = None
-_login_task: Optional[asyncio.Task] = None
+_watcher_task: asyncio.Task | None = None
+_login_task: asyncio.Task | None = None
 
 # Date (local TZ) on which the last goodnight check fired. Used to ensure
 # a single fire per day across multiple watcher cycles. None = never fired.
@@ -479,7 +489,7 @@ async def _send_webhook(payload: dict) -> None:
 async def _poll_vehicles(prev_states, on_change):
     """Run one REST poll using the shared cache coordinator."""
     vehicles = client.vehicles
-    failed = await client.update_vehicles(force=True)
+    failed = await client.update_vehicles(force=True, brief=True)
     fresh = [v for v in vehicles if v not in failed and v in client.vehicles]
     await check_vehicles(fresh, prev_states, on_change=on_change, refresh=False)
     return fresh
@@ -669,9 +679,9 @@ async def list_vehicles(request: Request):
     }
 
 
-async def _read_vehicles(vin: str | None, *, position_only: bool = False):
+async def _read_vehicles(vin: str | None, *, position_only: bool = False, brief: bool = False):
     vehicles = [_get_vehicle_or_404(vin)] if vin else client.vehicles
-    failed = await client.update_vehicles(vehicles=vehicles, position_only=position_only) or set()
+    failed = await client.update_vehicles(vehicles=vehicles, position_only=position_only, brief=brief) or set()
     if failed and len(failed) == len(vehicles):
         raise HTTPException(status_code=503, detail="Vehicle data unavailable; retry later")
     partial = {"unavailable": [v.vin for v in vehicles if v in failed]} if failed else {}
@@ -681,7 +691,7 @@ async def _read_vehicles(vin: str | None, *, position_only: bool = False):
 # --- Status ---
 @app.get("/status", dependencies=[Depends(require_api_key)])
 @limiter.limit("30/minute")
-async def get_status(request: Request, vin: Optional[str] = Query(None, description="Filter by VIN")):
+async def get_status(request: Request, vin: str | None = Query(None, description="Filter by VIN")):
     await _require_auth()
     vehicles, partial = await _read_vehicles(vin)
 
@@ -698,10 +708,10 @@ async def get_status(request: Request, vin: Optional[str] = Query(None, descript
 # --- Brief status ---
 @app.get("/brief", dependencies=[Depends(require_api_key)])
 @limiter.limit("30/minute")
-async def get_brief(request: Request, vin: Optional[str] = Query(None, description="Filter by VIN")):
+async def get_brief(request: Request, vin: str | None = Query(None, description="Filter by VIN")):
     """Quick status: locked, position, range — the essentials."""
     await _require_auth()
-    vehicles, partial = await _read_vehicles(vin)
+    vehicles, partial = await _read_vehicles(vin, brief=True)
 
     return {
         **partial,
@@ -712,7 +722,7 @@ async def get_brief(request: Request, vin: Optional[str] = Query(None, descripti
 # --- Position ---
 @app.get("/position", dependencies=[Depends(require_api_key)])
 @limiter.limit("30/minute")
-async def get_position(request: Request, vin: Optional[str] = Query(None, description="Filter by VIN")):
+async def get_position(request: Request, vin: str | None = Query(None, description="Filter by VIN")):
     await _require_auth()
     vehicles, partial = await _read_vehicles(vin, position_only=True)
 
@@ -734,7 +744,7 @@ async def get_position(request: Request, vin: Optional[str] = Query(None, descri
 @limiter.limit("30/minute")
 async def get_last_parked(
     request: Request,
-    vin: Optional[str] = Query(None, description="Filter by VIN. If omitted, the first vehicle is used."),
+    vin: str | None = Query(None, description="Filter by VIN. If omitted, the first vehicle is used."),
 ):
     """Last known parking position for a vehicle, with Google Maps link.
 

@@ -31,7 +31,7 @@ Suivi des avertissements de test : le mock de résolution régionale respecte le
 
 ## P2 — Améliorations
 
-- [ ] **P2.1 — Lectures sélectives.** Compter les appels selon le besoin : position seule, résumé sans trajets, statut complet ; limiter les refus répétés par véhicule.
+- [x] **P2.1 — Lectures sélectives.** Compter les appels selon le besoin : position seule, résumé sans trajets, statut complet ; limiter les refus répétés par véhicule. Lectures à froid : GPS 1, résumé 2, tableau complet 4. Refus 403 limité par véhicule et type pendant 24 h. 544 tests validés avec `-W error`.
 - [ ] **P2.2 — Persistance atomique.** Dans un répertoire temporaire, vérifier les permissions initiales et la survie du cache précédent après échec.
 - [ ] **P2.3 — Expiration OAuth.** Aucun appel après expiration pendant l’attente, même après slow_down.
 - [ ] **P2.4 — Température décimale.** Tester 21,5 °C sur les deux formats : transmettre la précision supportée ou refuser explicitement.

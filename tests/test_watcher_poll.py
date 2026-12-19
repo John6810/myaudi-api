@@ -35,4 +35,5 @@ async def test_one_refresh_per_poll(monkeypatch, rest):
     assert states[car.vin] == car.get_brief()
     auth.get_stored_vehicle_data.assert_awaited_once()
     auth.get_stored_position.assert_awaited_once()
-    assert auth.get_tripdata.await_count == 2
+    # Only the concurrent full read needs trips.
+    assert auth.get_tripdata.await_count == (2 if rest else 0)
