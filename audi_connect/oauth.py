@@ -1,25 +1,27 @@
 """OAuth2/OIDC login flow for Audi Connect — 13-step authentication."""
 
 import asyncio
-import json
-import uuid
 import base64
+import hmac
+import json
+import logging
 import os
 import re
-import logging
-from datetime import datetime, timezone, timedelta
+import uuid
+from datetime import UTC, datetime
 from hashlib import sha256
-from urllib.parse import urlparse, parse_qs, urlencode
-from typing import Optional
+from urllib.parse import parse_qs, urlencode, urlparse
 
-import hmac
 from bs4 import BeautifulSoup
 
 from .api import AudiAPI
 from .endpoints import cariad_url
 from .exceptions import (
-    AuthenticationError, CountryNotSupportedError, RefreshTokenRejected,
-    RequestTimeoutError, TokenRefreshError,
+    AuthenticationError,
+    CountryNotSupportedError,
+    RefreshTokenRejected,
+    RequestTimeoutError,
+    TokenRefreshError,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,7 +38,7 @@ DEVICE_AUTH_ENDPOINT_FALLBACK = "https://identity.vwgroup.io/oidc/v1/device_auth
 PASSWORD_FLOW_REGIONS = frozenset({"US", "CA", "CN"})
 
 
-def uses_device_code(country: Optional[str]) -> bool:
+def uses_device_code(country: str | None) -> bool:
     """True if the region must authenticate via the device-code flow (Europe)."""
     return (country or "DE").upper() not in PASSWORD_FLOW_REGIONS
 
@@ -89,7 +91,7 @@ class AudiOAuth:
         HMAC value is produced for requests within the same window.
         """
         gmtime_100sec = int(
-            datetime.now(timezone.utc).timestamp() / 100
+            datetime.now(UTC).timestamp() / 100
         )
         # Secret key extracted from myAudi Android app v4.31.0 (obfuscated as byte array)
         xqmauth_secret = bytes(
@@ -192,12 +194,9 @@ class AudiOAuth:
         OAuth state needed by the client.
         """
         config = await self._fetch_login_config()
-        language = config["language"]
         client_id = config["client_id"]
         authorization_endpoint = config["authorization_endpoint"]
         token_endpoint = config["token_endpoint"]
-        authorization_server_base_url = config["authorization_server_base_url"]
-        mbb_oauth_base_url = config["mbb_oauth_base_url"]
 
         # Step 4: Generate PKCE challenge
         _LOGGER.debug("Step 4: Generating PKCE code challenge...")
@@ -366,6 +365,8 @@ class AudiOAuth:
                 f"Device authorization did not return a device_code: {device_rsptxt[:500]}"
             )
 
+        # A synchronous notification callback can consume the whole lifetime.
+        deadline = self._device_deadline(device_init)
         verification = {
             "verification_uri": device_init.get("verification_uri", ""),
             "verification_uri_complete": device_init.get("verification_uri_complete", ""),
@@ -377,7 +378,7 @@ class AudiOAuth:
         # Step D2: Poll the token endpoint until the user approves.
         _LOGGER.debug("Step D2: Polling for device authorization...")
         bearer_token_json = await self._poll_device_token(
-            token_endpoint, device_init["device_code"], client_id, device_init
+            token_endpoint, device_init["device_code"], client_id, device_init, deadline=deadline,
         )
 
         return await self._finalize_session(bearer_token_json, config)
@@ -397,8 +398,14 @@ class AudiOAuth:
             target, verification.get("user_code"),
         )
 
+    @staticmethod
+    def _device_deadline(device_init: dict) -> float:
+        expires_in = min(int(device_init.get("expires_in", 600)), 600)
+        return asyncio.get_running_loop().time() + expires_in
+
     async def _poll_device_token(
-        self, token_endpoint: str, device_code: str, client_id: str, device_init: dict
+        self, token_endpoint: str, device_code: str, client_id: str, device_init: dict,
+        *, deadline: float | None = None,
     ) -> dict:
         """Poll the token endpoint for the device-code grant until approved.
 
@@ -407,8 +414,9 @@ class AudiOAuth:
         arrives or the request expires.
         """
         interval = max(int(device_init.get("interval", 5)), 1)
-        expires_in = min(int(device_init.get("expires_in", 600)), 600)
-        deadline = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+        loop = asyncio.get_running_loop()
+        if deadline is None:
+            deadline = self._device_deadline(device_init)
         headers = {
             "Accept": "application/json",
             "Accept-Charset": "utf-8",
@@ -424,11 +432,15 @@ class AudiOAuth:
             encoding="utf-8",
         ).replace("+", "%20")
 
-        while datetime.now(timezone.utc) < deadline:
-            await asyncio.sleep(interval)
+        while (remaining := deadline - loop.time()) > 0:
+            await asyncio.sleep(min(interval, remaining))
+            # The interval may have grown after slow_down, or the loop may
+            # have resumed late. Never send a poll at or beyond expiry.
+            if loop.time() >= deadline:
+                break
             _, poll_rsptxt = await self._api.request(
                 "POST", token_endpoint, poll_data,
-                headers=headers, allow_redirects=False, rsp_wtxt=True,
+                headers=headers, allow_redirects=False, rsp_wtxt=True, single_attempt=True,
             )
             poll = json.loads(poll_rsptxt)
             if "access_token" in poll:
