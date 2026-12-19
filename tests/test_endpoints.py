@@ -1,5 +1,6 @@
 """Tests for audi_connect.endpoints — URL building and home-region cache."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -49,3 +50,59 @@ async def test_home_region_caches_per_vin():
     await ep.home_region("WAUTEST")  # second call must hit cache, not the API
     assert api.get.await_count == 1
     api.use_token.assert_called_once()
+
+
+REGION = {"homeRegion": {"baseUri": {"content": "https://mal-test.example.invalid/api"}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_shared_discovery_never_publishes_pending_defaults(cancel):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(url):
+        started.set()
+        await release.wait()
+        return REGION
+
+    api = MagicMock(spec=AudiAPI)
+    api.get.side_effect = lookup
+    ep = AudiEndpoints(api, "US")
+    first = asyncio.create_task(ep.home_region("car"))
+    await asyncio.wait_for(started.wait(), 2)
+    second = asyncio.create_task(ep.home_region_setter("CAR"))
+    await asyncio.sleep(0)
+    if cancel:
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    release.set()
+    assert await second == "https://mal-test.example.invalid"
+    if not cancel:
+        assert await first == "https://fal-test.example.invalid"
+    assert await ep.home_region("car") == "https://fal-test.example.invalid"
+    api.get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError(), None, {"homeRegion": None}])
+async def test_fallback_is_not_cached(failure):
+    api = MagicMock(spec=AudiAPI)
+    api.get.side_effect = [failure, REGION]
+    ep = AudiEndpoints(api, "DE", api_level=0)
+    assert await ep.home_region("car") == "https://msg.volkswagen.de"
+    assert await ep.home_region_setter("car") == "https://mal-test.example.invalid"
+    assert await ep.home_region("car") == "https://fal-test.example.invalid"
+    assert api.get.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/api/", "/api"])
+async def test_default_region_variants_are_cached(suffix):
+    base = "https://mal-1a.prd.ece.vwg-connect.com"
+    api = MagicMock(spec=AudiAPI)
+    api.get.return_value = {"homeRegion": {"baseUri": {"content": base + suffix}}}
+    ep = AudiEndpoints(api, "US")
+    assert await ep.home_region("car") == "https://msg.volkswagen.de"
+    assert await ep.home_region_setter("car") == base
+    api.get.assert_awaited_once()

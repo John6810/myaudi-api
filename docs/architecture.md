@@ -77,7 +77,7 @@ The table below covers `audi_connect/`. Public symbols are those re-exported by 
 | `audi_connect/oauth_state.py` | Frozen dataclass holding all 10 token/endpoint fields after login. `from_dict` / `to_dict` / `with_refresh`. | `OAuthState` |
 | `audi_connect/client.py` | Read-only API calls (selective status, parking position, trip data). | `AudiVehicleClient` |
 | `audi_connect/actions.py` | Write API calls (lock/unlock with S-PIN security tokens, climate, heater). | `AudiVehicleActions` |
-| `audi_connect/endpoints.py` | URL building (CARIAD per country, per-VIN) and home-region cache shared by `client` + `actions`. | `AudiEndpoints`, `cariad_url` |
+| `audi_connect/endpoints.py` | CARIAD URLs and shared MBB discovery per normalized VIN. Reads and actions share one lookup; transient fallback is not cached. | `AudiEndpoints`, `cariad_url` |
 | `audi_connect/vehicle.py` | `AudiVehicle` — domain object with properties (range, doors, climate, etc.) and idempotent-only retry on actions. | `AudiVehicle`, `MIN_/MAX_*` constants |
 | `audi_connect/watcher.py` | Shared poll + state-diff logic used by both CLI watch and API background watcher. | `diff_states`, `check_vehicles` |
 | `audi_connect/models.py` | Response parsing. `VehicleDataResponse` indexes fields/states by name for O(1) lookup. | `VehicleDataResponse`, `TripDataResponse`, `LockState`, `DoorState`, `WindowState` |

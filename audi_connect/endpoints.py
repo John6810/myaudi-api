@@ -6,7 +6,9 @@ client and actions to reach into each other's private methods:
   - Legacy MBB home-region discovery (per-VIN, cached)
 """
 
+import asyncio
 from typing import Optional
+from urllib.parse import urlsplit
 
 from .api import AudiAPI
 
@@ -34,8 +36,8 @@ class AudiEndpoints:
         self._country = (country or "DE").upper()
         self._api_level = api_level
         self._vw_token: Optional[dict] = None
-        self._home_region: dict[str, str] = {}
-        self._home_region_setter: dict[str, str] = {}
+        self._regions: dict[str, tuple[str, str]] = {}
+        self._pending: dict[str, asyncio.Task[tuple[str, str]]] = {}
 
     def set_vw_token(self, token: Optional[dict]) -> None:
         self._vw_token = token
@@ -52,38 +54,38 @@ class AudiEndpoints:
     # --- Home region (cached, one upstream call per VIN) ---
 
     async def home_region(self, vin: str) -> str:
-        if self._home_region.get(vin) is None:
-            await self._fill(vin)
-        return self._home_region[vin]
+        return (await self._resolve(vin.upper()))[0]
 
     async def home_region_setter(self, vin: str) -> str:
-        if self._home_region_setter.get(vin) is None:
-            await self._fill(vin)
-        return self._home_region_setter[vin]
+        return (await self._resolve(vin.upper()))[1]
 
-    async def _fill(self, vin: str) -> None:
+    async def _resolve(self, vin: str) -> tuple[str, str]:
         if self._country != "US" and self._api_level == 1:
-            self._home_region[vin] = "https://mal-3a.prd.eu.dp.vwg-connect.com"
-            self._home_region_setter[vin] = "https://mal-3a.prd.eu.dp.vwg-connect.com"
-            return
+            base = "https://mal-3a.prd.eu.dp.vwg-connect.com"
+            return base, base
+        if vin in self._regions:
+            return self._regions[vin]
+        if vin not in self._pending:
+            self._pending[vin] = asyncio.create_task(self._discover(vin))
+        # One cancelled reader must not interrupt another reader or action.
+        return await asyncio.shield(self._pending[vin])
 
-        self._home_region[vin] = "https://msg.volkswagen.de"
-        self._home_region_setter[vin] = "https://mal-1a.prd.ece.vwg-connect.com"
-
+    async def _discover(self, vin: str) -> tuple[str, str]:
+        default = "https://mal-1a.prd.ece.vwg-connect.com"
+        fallback = ("https://msg.volkswagen.de", default)
         try:
             self._api.use_token(self._vw_token)
-            res = await self._api.get(
-                f"https://mal-1a.prd.ece.vwg-connect.com/api/cs/vds/v1/vehicles/{vin}/homeRegion"
-            )
-            if (
-                res is not None
-                and res.get("homeRegion") is not None
-                and res["homeRegion"].get("baseUri") is not None
-                and res["homeRegion"]["baseUri"].get("content") is not None
-            ):
-                uri = res["homeRegion"]["baseUri"]["content"]
-                if uri != "https://mal-1a.prd.ece.vwg-connect.com/api":
-                    self._home_region_setter[vin] = uri.split("/api")[0]
-                    self._home_region[vin] = self._home_region_setter[vin].replace("mal-", "fal-")
+            res = await self._api.get(f"{default}/api/cs/vds/v1/vehicles/{vin}/homeRegion")
+            uri = res["homeRegion"]["baseUri"]["content"]
+            parsed = urlsplit(uri)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.path.rstrip("/") not in ("", "/api"):
+                return fallback
+            setter = f"https://{parsed.netloc}"
+            pair = fallback if setter == default else (setter.replace("mal-", "fal-", 1), setter)
+            self._regions[vin] = pair
+            return pair
         except Exception:
-            pass
+            # A transient fallback is shared only by this batch of callers.
+            return fallback
+        finally:
+            self._pending.pop(vin, None)
