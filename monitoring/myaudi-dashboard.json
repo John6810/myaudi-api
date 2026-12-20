@@ -1,0 +1,254 @@
+{
+  "title": "myAudi · Session and upstream traffic",
+  "uid": "myaudi-passive",
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "source",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Auth0 access lifetime",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "audi_auth0_access_expires_seconds",
+          "legendFormat": "{{job}} / {{instance}} "
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Refresh due on demand",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "audi_auth0_refresh_due_seconds",
+          "legendFormat": "{{job}} / {{instance}} "
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Authentication suspended",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "audi_auth_blocked",
+          "legendFormat": "{{job}} / {{instance}} "
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "HTTP 429 backoff",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "audi_upstream_backoff_seconds",
+          "legendFormat": "{{job}} / {{instance}} "
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Authentication outcomes · 15 min",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audi_auth_refresh_total[15m])",
+          "legendFormat": "{{job}} / {{instance}} {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "HTTP attempts · 15 min",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audi_upstream_requests_total[15m])",
+          "legendFormat": "{{job}} / {{instance}} "
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Upstream denials and throttling · 15 min",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audi_upstream_responses_total{status=~\"401|403|429\"}[15m])",
+          "legendFormat": "{{job}} / {{instance}} {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Telemetry cache · 15 min",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$source"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audi_cache_operation_total[15m])",
+          "legendFormat": "{{job}} / {{instance}} {{operation}}"
+        }
+      ]
+    }
+  ]
+}

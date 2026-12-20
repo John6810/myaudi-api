@@ -245,7 +245,7 @@ Set `AUDI_DEFAULT_VIN` for a stable selection across fleet reordering. Matching 
 
 The script reads the same environment variables as the CLI (loaded from `.env` next to the script). Duplicate door or ordinary window records make the respective sensor field unknown.
 
-Fields in the JSON: `vin`, `model`, `mileage`, `range`, `battery_soc`, `charging_state`, `plug_state`, `latitude`, `longitude`, `doors_locked`, `windows_closed`, `climatisation`. On error, prints `{"error": "<message>"}` and exits 1.
+Fields in the JSON: `vin`, `model`, `mileage`, `range`, `battery_soc`, `charging_state`, `plug_state`, `latitude`, `longitude`, `doors_locked`, `windows_closed`, `climatisation`, `warning_lights_available`, `warning_lights_count`, `warning_lights_items`, `warning_lights_captured_at`. [Warning lights](home-assistant.md) reuse status; missing evidence is not zero. On error, prints `{"error": "<message>"}` and exits 1.
 
 Example HA configuration:
 

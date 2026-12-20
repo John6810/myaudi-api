@@ -13,6 +13,8 @@ FILES = [
     "main.py",
     "server.py",
     "ha_sensor.py",
+    "monitoring/myaudi-dashboard.json",
+    "monitoring/myaudi.rules.yml",
     "pytest.ini",
     "README.md",
     ".dockerignore",

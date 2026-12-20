@@ -16,7 +16,7 @@ These are emitted automatically for every other route:
 
 ### Business metrics
 
-Defined in `server.py` (lines 164–186):
+Defined in `server.py`:
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -59,12 +59,32 @@ Vehicle identifiers, names, locations, raw errors and webhook URLs are omitted f
 
 `aiohttp.client`, `aiohttp.internal`, `aiohttp.web`, `aiohttp.access` loggers are pinned to WARNING regardless of the root level (PR #24) — defence in depth so a future debug-mode change upstream cannot accidentally leak request bodies.
 
-## Suggested Grafana dashboards
+## Passive session and traffic monitoring
 
-- **Auth health** — single-stat or graph of:
-  - `sum(rate(audi_auth_refresh_total{result="refresh_success"}[1h])) / sum(rate(audi_auth_refresh_total[1h]))` — should sit near 1.0 in steady state.
-  - Alert below 0.7 over 6h: inspect sanitized failure classes and session mode; this ratio alone does not establish rejection.
-- **Audi rate-limit headroom** — `sum(rate(audi_backend_request_duration_seconds_count[1h]))` should stay well under 6/h. Approaches the limit only on action storms or watcher misconfiguration.
-- **Cache efficacy** — `sum(rate(audi_cache_operation_total{operation="hit"}[1h])) / sum(rate(audi_cache_operation_total{operation=~"hit|miss"}[1h]))`. With the 4h cache TTL and a single user, this should run >0.9.
-- **Action mix** — stacked graph of `sum by (action, result) (rate(audi_action_total[24h]))` to spot unexpected `failure` spikes.
-- **Latency** — `histogram_quantile(0.95, sum by (le, endpoint) (rate(audi_backend_request_duration_seconds_bucket[5m])))` per endpoint. `login` p95 around 5–10s is normal; `update` should be 1–3s.
+The [Grafana dashboard](../monitoring/myaudi-dashboard.json) uses a Prometheus
+data source variable. The [Prometheus rule file](../monitoring/myaudi.rules.yml)
+is optional. Review target labels and scrape coverage, including unready targets,
+before importing either artifact. Neither changes polling or installs itself.
+Restrict metrics access to trusted infrastructure.
+
+| Series | Interpretation |
+|---|---|
+| `audi_upstream_requests_total` | HTTP dispatches through the service's AudiAPI transport, including retries and the guarded startup probe. Excludes local refusals, internal redirects and other clients. Not remaining account quota. |
+| `audi_upstream_responses_total{status}` | Received responses: 401, 403, 429 or other. A transport failure may yield no response. |
+| `audi_upstream_last_denial_timestamp_seconds{status}` | Last 401, 403 or 429 since process start, zero if unseen. The 15-minute rules can detect a denial before the first scrape when clocks agree and the process remains observable. |
+| `audi_upstream_backoff_seconds` | Remaining 429 cooldown on the current service transport, not the separate startup probe. |
+| `audi_auth0_refresh_due_seconds` / `audi_auth0_access_expires_seconds` | Strict Auth0 service only: time to on-demand renewal / access expiry, floored at zero. NaN means unavailable. Neither predicts refresh-grant expiry. |
+| `audi_auth_blocked` | Automatic service authentication suspended indefinitely in this process. Do not restart to clear it. |
+
+An access token with under five minutes remaining for a minute generates an
+informational alert, not a request to sign in. An idle service may legitimately
+reach zero. A 403 can be feature-specific. A 429 requires respecting backoff.
+Never use a forced read as an alert handler.
+
+At 24 and 48 hours, compare per-instance increases of
+`audi_auth_refresh_total{result=~"refresh_success|refresh_failure"}` and
+`audi_upstream_responses_total{status=~"401|403|429"}` with process restarts,
+gaps and existing sanitized evidence of fresh HA capture times. A login can
+include a restore or rotation; it is not an incremental refresh. A healthy
+probe, a flat counter or a dashboard with no data cannot establish delivery.
+Check cache hits and misses separately from upstream traffic.

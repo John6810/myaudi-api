@@ -73,6 +73,32 @@ async def test_auth0_recovery(monkeypatch, tmp_path, age):
 
 
 @pytest.mark.asyncio
+async def test_new_client_restores_rotation_after_inventory_failure(monkeypatch, tmp_path):
+    path, store = fixture(tmp_path, 4000)
+    first, api = setup_client(monkeypatch, store, [
+        response(dict(access_token="new", refresh_token="rotated", expires_in=3600)),
+        response({"errors": []}, 503),
+    ])
+    assert not await first.ensure_auth()
+    assert not await first.ensure_auth()
+    assert api.request.await_count == 2
+    assert api.request.await_args_list[0].args[1] == TOKEN_URL
+    assert store.load()["bearer_token"]["refresh_token"] == "rotated"
+    saved = path.read_bytes()
+
+    # A new process must not replay the previous grant, even if inventory failed.
+    restored, transport = setup_client(monkeypatch, TokenStore(str(path)), [
+        response({"data": {"userVehicles": [{"vin": "TEST", "vehicle": None}]}}),
+    ])
+    assert await restored.ensure_auth()
+    transport.request.assert_awaited_once()
+    request = transport.request.await_args
+    assert request.args[1].endswith("/graphql")
+    assert request.kwargs["headers"]["Authorization"] == "Bearer new"
+    assert path.read_bytes() == saved
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["missing", "legacy", "expired", "denied", "timeout", "inventory", "disk"])
 async def test_no_retry_or_fallback(monkeypatch, tmp_path, case):
     path, store = fixture(tmp_path, 4000 if case != "inventory" else 0)
@@ -93,6 +119,31 @@ async def test_no_retry_or_fallback(monkeypatch, tmp_path, case):
     assert client.auth_cooling_down
     assert api.request.await_count == (0 if case in {"missing", "legacy", "expired"} else 1)
     assert (path.read_bytes() if path.exists() else None) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, args, suffix", [
+    ("set_vehicle_lock", (True,), "access/lock"),
+    ("set_vehicle_lock", (False,), "access/unlock"),
+    ("start_climate_control", (), "climatisation/start"),
+    ("stop_climate_control", (), "climatisation/stop"),
+    ("start_preheater", (), "auxiliaryheating/start"),
+    ("stop_preheater", (), "auxiliaryheating/stop"),
+])
+async def test_auth0_action_routing_is_single_attempt(monkeypatch, tmp_path, method, args, suffix):
+    _, store = fixture(tmp_path)
+    monkeypatch.setattr(server, "AUDI_API_LEVEL", 0)
+    monkeypatch.setattr(server, "AUDI_SPIN", "0000")
+    client, api = setup_client(monkeypatch, store, [
+        response({"data": {"userVehicles": [{"vin": "TEST"}]}}), {},
+    ])
+    assert await client.ensure_auth()
+    await getattr(client._auth, method)("TEST", *args)
+    inventory, action = api.request.await_args_list
+    assert inventory.args[1].endswith("/graphql")
+    assert action.args[0] == "POST" and action.args[1].endswith("/" + suffix)
+    assert action.kwargs["headers"]["Authorization"] == "Bearer fake"
+    assert action.kwargs["single_attempt"] and action.kwargs["command_ack"]
 
 
 @pytest.mark.asyncio

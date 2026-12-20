@@ -55,6 +55,11 @@ class AudiAuth:
             raise AuthenticationError("Not authenticated - call login() first")
         return self._actions
 
+    @property
+    def retry_after(self) -> float:
+        """Seconds remaining on the current transport's rate limit."""
+        return self._api.retry_after
+
     # --- Backwards-compat property proxies (read-only) ---
     # TODO: remove in a follow-up once external readers are gone.
     @property

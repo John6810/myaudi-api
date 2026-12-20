@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -49,6 +50,16 @@ class AudiAPI:
 
         self._rate_limit_until = 0.0
         self._rate_limit_error: ClientResponseError | None = None
+        # None marks dispatch; only the numeric status is shared on receipt.
+        self.observe_http: Callable[[int | None], None] | None = None
+
+    def _notify_http(self, status: int | None) -> None:
+        if self.observe_http is not None:
+            try:
+                self.observe_http(status)
+            except Exception:
+                # Instrumentation must never cause a retry or hide a command ACK.
+                _LOGGER.warning("HTTP instrumentation unavailable")
 
     @property
     def retry_after(self) -> float:
@@ -105,9 +116,11 @@ class AudiAPI:
         reading_ack = False
         try:
             async with asyncio.timeout(TIMEOUT):
+                self._notify_http(None)
                 async with self._session.request(
                     method, url, headers=headers, data=data, **kwargs
                 ) as response:
+                    self._notify_http(response.status)
                     if response.status == 429:
                         self._set_rate_limit(response)
                         # OAuth and GraphQL classify the first response themselves.
