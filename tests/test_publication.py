@@ -123,6 +123,9 @@ def test_production_requires_review_of_exact_dev_image():
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     assert set(workflow["on"]) == {"workflow_dispatch"}
     assert workflow["on"]["workflow_dispatch"]["inputs"]["confirm"]["default"] == "false"
+    assert workflow["on"]["workflow_dispatch"]["inputs"]["startup_probe"]["default"] == "false"
+    assert 'python3 scripts/propose_image.py "$manifest" "$IMAGE" "$STARTUP_PROBE"' in source
+    assert 'STARTUP_PROBE: ${{ inputs.startup_probe }}' in source
     assert workflow["permissions"] == {"contents": "read"}
     assert set(workflow["jobs"]) == {"verify", "propose"}
     verify, propose = workflow["jobs"]["verify"], workflow["jobs"]["propose"]
@@ -232,6 +235,44 @@ def test_candidate_rejects_unsafe_runtime(tmp_path, risk):
     path = tmp_path / "deployment.yaml"
     path.write_text(yaml.safe_dump(data))
     assert not check_deployment(path, image)
+
+
+@pytest.mark.parametrize("risk", [None, "legacy", "watcher", "duplicate", "already-set", "subpath"])
+def test_probe_proposal_is_atomic_and_requires_strict_storage(tmp_path, risk):
+    from scripts.propose_image import REPO, propose
+
+    data = candidate(REPO + "@sha256:" + "a" * 64)
+    data["metadata"] = {"name": "myaudi-api", "namespace": "myaudi-api"}
+    app = data["spec"]["template"]["spec"]["containers"][0]
+    app["name"] = "api"
+    app["env"].extend([
+        {"name": "AUDI_AUTH0_ONLY", "value": "0" if risk == "legacy" else "1"},
+        {"name": "AUDI_WATCH_INTERVAL", "value": "900" if risk == "watcher" else "0"},
+    ])
+    flag = {"name": "AUDI_STARTUP_PROBE_ONLY", "value": "1"}
+    if risk == "duplicate":
+        app["env"].append(dict(app["env"][1]))
+    if risk == "already-set":
+        app["env"].append(flag)
+    if risk == "subpath":
+        app["volumeMounts"][0]["subPathExpr"] = "$(POD_NAME)"
+    path = tmp_path / "deployment.yaml"
+    raw = yaml.safe_dump(data).replace("env:\n", "env:\n          # settings\n").replace("\n", "\r\n").encode()
+    path.write_bytes(raw)
+    image = REPO + "@sha256:" + "b" * 64
+    if risk:
+        with pytest.raises(ValueError):
+            propose(path, image, startup_probe=True)
+        if risk == "already-set":
+            with pytest.raises(ValueError):
+                propose(path, image)
+        assert path.read_bytes() == raw
+    else:
+        propose(path, image, startup_probe=True)
+        app["image"] = image
+        app["env"].insert(1, flag)
+        assert yaml.safe_load(path.read_bytes()) == data
+        assert b"# settings\r\n" in path.read_bytes()
 
 
 @pytest.mark.parametrize("layout", ["single", "gitops"])

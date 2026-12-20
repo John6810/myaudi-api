@@ -40,6 +40,16 @@ Both repository variables below default to disabled when absent. Check actual se
 4. After approval in the protected `production` environment, the proposal job updates only the `api` container in `apps/myaudi-api/deployment.yaml` on a new branch of the private GitOps repository. It checks the namespace, deployment name, one replica, Recreate, UID 1000 and a writable `myaudi-api-tokens` PVC at `/data`. On containerd 1.6, a Pod with `runAsGroup` needs a Pod-level `runAsUser`. Containers specifying a group need an explicit or inherited user. Review external environment imports and storage separately. Unexpected manifest structure blocks the PR. No rebuild or direct write to GitOps main occurs.
 5. The final decision is the human merge of the GitOps PR. Argo CD watches main and may restart the application immediately. Require explicit authorization for live Audi traffic before merging. For rollback, revert the GitOps change via a reviewed PR to the last verified digest. Keep that image available.
 
+### One-shot Auth0 restoration test (service outage)
+
+The optional `startup_probe=true` promotion input proposes the tested image **and** `AUDI_STARTUP_PROBE_ONLY=1` in the same GitOps change. Never deploy the flag against an older image or merge an earlier unguarded proposal. Normal promotion leaves the flag absent. Neither workflow approval nor merging application code authorizes live traffic.
+
+Before a human GitOps merge, confirm the maintenance window, separate traffic authorization, one worker, strict Auth0, watcher off, no independent consumers and continuity of the same private PVC. The Linux process requires UID 1000, `HOME=/data`, and a mounted directory owned by UID 1000 with mode 0700. Check actual ownership and permissions: group policies may change them. A mount alone does not establish persistence. Do not mount production storage in a test.
+
+The server exclusively creates an empty `/data/.myaudi-startup-probe.used` marker and syncs it and the directory before opening a session. The marker is independent of the image and is never automatically removed. An existing marker, unsafe settings or storage failure blocks the attempt. A missing session, cancellation, timeout or failed exchange never rearms it. The isolated client allows only an optional Auth0 refresh followed by one inventory request, without redirects or retries. No browser, telemetry, commands or watcher. This does not test initial sign-in.
+
+During the entire probe, liveness stays available, readiness and authorized business routes return 503, and Argo CD may report an unhealthy rollout. Use existing sanitized logs to distinguish completion, failure and refusal. Do not restart, clear the marker, roll back credentials or retry. Normal promotions refuse a manifest containing the flag. Leaving probe mode requires a separately reviewed GitOps change and new authorization for normal traffic, including any restart or rollback.
+
 ### Verify a DEV publication
 
 Enabling DEV does not replay a previous push. After the next merge, open **DEV - tests and candidate** in GitHub Actions and select the push to `main` for the merged commit.

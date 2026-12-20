@@ -72,6 +72,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from audi_connect.actions import validate_climate_precision
 from audi_connect.api import AudiAPI
 from audi_connect.auth import AudiAuth
+from audi_connect.connection import create_session
+from audi_connect.startup_probe import ProbeAPI, reserve_probe
 from audi_connect.exceptions import (
     AudiConnectError,
     CommandResponseError,
@@ -90,6 +92,7 @@ from audi_connect.watcher import check_vehicles
 AUDI_USERNAME = os.getenv("AUDI_USERNAME", "")
 AUDI_PASSWORD = os.getenv("AUDI_PASSWORD", "")
 AUTH0_ONLY = os.getenv("AUDI_AUTH0_ONLY", "0") == "1"
+STARTUP_PROBE_ONLY = os.getenv("AUDI_STARTUP_PROBE_ONLY", "0")
 AUDI_COUNTRY = os.getenv("AUDI_COUNTRY", "DE")
 AUDI_SPIN = os.getenv("AUDI_SPIN")
 AUDI_API_LEVEL = int(os.getenv("AUDI_API_LEVEL", "1"))
@@ -584,6 +587,29 @@ async def _background_watcher() -> None:
             log.error("Watcher error: %s", type(e).__name__)
 
 
+async def _startup_probe() -> None:
+    """Never expose the probe's credentials or inventory to the serving client."""
+    if STARTUP_PROBE_ONLY != "1" or not AUTH0_ONLY or WATCH_INTERVAL != 0:
+        log.error("Startup probe blocked: invalid configuration")
+        return
+    try:
+        await asyncio.to_thread(reserve_probe)
+    except FileExistsError:
+        log.warning("Startup probe already consumed")
+        return
+    except Exception:
+        log.error("Startup probe blocked: storage unavailable")
+        return
+    try:
+        async with create_session() as session:
+            auth = AudiAuth(ProbeAPI(session), country=AUDI_COUNTRY)
+            await auth.login("", "", auth0_only=True, refresh_after=TOKEN_REFRESH_INTERVAL)
+    except Exception as exc:
+        log.error("Startup probe failed: %s", type(exc).__name__)
+    else:
+        log.info("Startup probe completed: Auth0 inventory accepted")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Log in on startup, start watcher if configured, close on shutdown.
@@ -596,12 +622,14 @@ async def lifespan(app: FastAPI):
     """
     workers = []
     try:
-        if not AUTH0_ONLY and (not AUDI_USERNAME or not AUDI_PASSWORD):
+        if STARTUP_PROBE_ONLY != "0":
+            workers.append(asyncio.create_task(_startup_probe()))
+        elif not AUTH0_ONLY and (not AUDI_USERNAME or not AUDI_PASSWORD):
             log.error("AUDI_USERNAME and AUDI_PASSWORD env vars are required")
         else:
             # The auth lock keeps startup and watcher logins mutually exclusive.
             workers.append(asyncio.create_task(client.ensure_auth()))
-        if WATCH_INTERVAL > 0:
+        if STARTUP_PROBE_ONLY == "0" and WATCH_INTERVAL > 0:
             workers.append(asyncio.create_task(_background_watcher()))
         yield
     finally:
@@ -670,6 +698,8 @@ async def require_api_key(x_api_key: str = Header(default="", alias="X-API-Key")
         raise HTTPException(status_code=503, detail="API key not configured on server")
     if not secrets.compare_digest(x_api_key, AUDI_API_KEY):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    if STARTUP_PROBE_ONLY != "0":
+        raise HTTPException(status_code=503, detail="Startup probe only")
 
 
 async def _require_auth():
@@ -702,6 +732,8 @@ async def health(request: Request):
 @app.get("/ready")
 async def ready(request: Request):
     """Passive probe. Allow demand-driven recovery once the cooldown expires."""
+    if STARTUP_PROBE_ONLY != "0":
+        raise HTTPException(status_code=503, detail="Startup probe only")
     if not client.authenticated:
         raise HTTPException(status_code=503, detail="Not authenticated to Audi Connect")
     if client.auth_cooling_down:

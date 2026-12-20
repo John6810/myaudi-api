@@ -16,6 +16,7 @@ from .exceptions import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+INVENTORY_URL = "https://app-api.live-my.audi.com/vgql/v1/graphql"
 
 
 class AudiVehicleClient:
@@ -71,7 +72,7 @@ class AudiVehicleClient:
         graphql_url = (
             "https://app-api.my.aoa.audi.com/vgql/v1/graphql"
             if self._country.upper() == "US"
-            else "https://app-api.live-my.audi.com/vgql/v1/graphql"
+            else INVENTORY_URL
         )
 
         response, rsptxt = await self._api.request(

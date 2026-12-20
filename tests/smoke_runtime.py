@@ -41,11 +41,22 @@ def main(mode, *, host=False):
 
     import server
     from audi_connect.oauth_state import OAuthState
+    from audi_connect.startup_probe import reserve_probe
     from audi_connect.token_store import DEFAULT_TOKEN_FILE, TokenStore
 
     assert server.app is not None
     assert server.TZ.key == "Europe/Paris"
     assert Path(DEFAULT_TOKEN_FILE).parent == home
+    if not host:
+        if mode == "save":
+            reserve_probe()
+        else:
+            try:
+                reserve_probe()
+            except FileExistsError:
+                pass
+            else:
+                raise RuntimeError("Probe reservation did not survive container replacement")
     state = OAuthState(
         bearer_token={"access_token": "fixture"}, audi_token={}, vw_token={},
         mbb_oauth_token={}, xclient_id="fixture", client_id="fixture",
