@@ -4,6 +4,11 @@ run-name: PROD review of DEV run ${{ inputs.dev_run_id }} at ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
+      startup_probe:
+        description: One persistent Auth0 restore attempt only (business API unavailable)
+        required: true
+        default: false
+        type: boolean
       dev_run_id:
         description: Successful DEV run ID for the current main commit
         required: true
@@ -86,13 +91,14 @@ jobs:
           path: gitops
           persist-credentials: false
           token: ${{ secrets.GITOPS_PAT }}
-      - name: Validate the single production image change
+      - name: Validate the production image and optional startup probe
         env:
           IMAGE: ${{ needs.verify.outputs.image }}
+          STARTUP_PROBE: ${{ inputs.startup_probe }}
         run: |
           set -euo pipefail
           manifest=gitops/apps/myaudi-api/deployment.yaml
-          python3 scripts/propose_image.py "$manifest" "$IMAGE"
+          python3 scripts/propose_image.py "$manifest" "$IMAGE" "$STARTUP_PROBE"
           python3 scripts/check_deployment.py "$manifest" "$IMAGE"
       - name: Open a GitOps review branch and pull request only
         working-directory: gitops
@@ -100,6 +106,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITOPS_PAT }}
           IMAGE: ${{ needs.verify.outputs.image }}
+          STARTUP_PROBE: ${{ inputs.startup_probe }}
         run: |
           set -euo pipefail
           branch="promote/myaudi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -109,4 +116,4 @@ jobs:
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
           gh pr create --repo John6810/argocd-apps --base main --head "$branch" \
             --title "Review myAudi $GITHUB_SHA" \
-            --body "Candidate $IMAGE. Check P1.9 and explicit authorization for live Audi traffic before merging. Argo CD auto-syncs main."
+            --body "Candidate $IMAGE. Enable startup probe: $STARTUP_PROBE. Probe mode leaves the business API unavailable (readiness 503). Verify persistent storage, P1.9 and explicit authorization for Audi traffic before merging. Argo CD auto-syncs main."
