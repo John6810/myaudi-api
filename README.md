@@ -390,8 +390,10 @@ myaudi-api/
 
 ## Tests
 
+Use the project Python 3.12 `.venv` with [development dependencies](CONTRIBUTING.md). The [offline launcher](docs/codex.md) checks Python network restrictions before collection. Use only simulated data.
+
 ```bash
-python -m pytest tests/ -v
+python -I -S scripts/offline/run.py full
 ```
 
 The offline suite covers: authentication flow, OAuth helpers, OAuthState dataclass + token persistence, vehicle data parsing, action validation, idempotent-only retry policy, parallel fetching, error formatting, enums, state watcher, integration tests with mocked HTTP, URL building / home-region cache, log secret redaction, X-API-Key dependency, /metrics + /ready + request-id middleware.

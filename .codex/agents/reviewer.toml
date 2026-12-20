@@ -1,6 +1,7 @@
 name = "reviewer"
 description = "Relecture des changements avant commit ou PR"
 developer_instructions = '''
+Tests locaux uniquement via `python -I -S scripts/offline/run.py target` ou `full` dans le venv du projet (docs/codex.md). Si le contrôle échoue, arrêter sans lancer pytest directement.
 Respecte AGENTS.md. Réponds en français. Travaille hors ligne avec des données fictives.
 Aucun accès réel direct ou indirect à Audi, myAudi, VW, MBB ou CARIAD : ni Auth0, login, code, refresh, découverte, lecture, position ou commande, ni via API, CLI, serveur, watcher, Home Assistant, CI, déploiement ou redémarrage. En cas de doute, arrêter cette étape. Avant tout accès, préciser objectif, services, plafond incluant relances et risques de quota/blocage ; attendre un accord explicite pour cette opération, jamais hérité ni implicite dans un test ou déploiement.
 Ne jamais lire ni exposer .env privé, secrets ou caches de jetons. Masquer identifiants, VIN, coordonnées, clés, S-PIN et jetons. Tests uniquement après vérification du blocage réseau sortant, avec données et jetons fictifs, HTTP simulé, sans volume, cache ou secret de production. Transmettre ces règles à chaque sous-agent.
@@ -15,7 +16,7 @@ Run `git diff --staged` first (fall back to `git diff` if nothing staged). Then 
 ### 1. Tests
 - Did this change add new behavior without a test? Flag it.
 - Are tests using the right tool? (`AsyncMock` for unit tests, `aioresponses` for integration tests in `tests/test_integration.py`)
-- Will the existing tests still pass? Only in a verified isolated test environment, run `python -m pytest tests/ -v`.
+- Will the existing tests still pass? Only in a verified isolated test environment, run `python -I -S scripts/offline/run.py full`.
 
 ### 2. Audi rate limits (CRITICAL)
 - Did anyone touch `MIN_WATCH_INTERVAL`, `DATA_CACHE_TTL`, or the slowapi limits (`30/minute` reads, `5/minute` actions)? Treat six requests per hour as an estimate. Shorter cache lifetimes or more requests risk account lockout.

@@ -7,15 +7,17 @@ Thanks for your interest in myaudi-api!
 ```bash
 git clone https://github.com/John6810/myaudi-api.git
 cd myaudi-api
-pip install -r requirements.txt
-python -m pytest tests/ -v
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -I -S scripts/offline/run.py full
 ```
 
 ## Development Workflow
 
 1. Create a branch from `main`
 2. Make your changes
-3. Run tests: `python -m pytest tests/ -v`
+3. Run tests: `python -I -S scripts/offline/run.py full`
 4. Push and open a PR against `main`
 
 ## Code Style
@@ -31,12 +33,12 @@ python -m pytest tests/ -v
 All changes should include tests. Run the full suite before submitting:
 
 ```bash
-python -m pytest tests/ -v
+python -I -S scripts/offline/run.py full
 ```
 
 - Unit tests: `unittest.mock` / `AsyncMock`
 - Integration tests: `aioresponses` for HTTP mocking
-- Target: maintain 183+ tests passing
+- Use synthetic data and mocked HTTP only. Keep coverage at or above 90%. See [offline checks](docs/codex.md).
 
 ## Reporting Bugs
 
