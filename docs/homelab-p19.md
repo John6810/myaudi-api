@@ -1,16 +1,16 @@
 # P1.9 dans VS Code
 
-Ouvrir le dossier du worktree `myaudi-api-p19` sur la branche `migration/codex-dev-prod-p19` (PR #64). Vérifier les changements locaux avant tout rendu. Ne pas réappliquer le stash. Garder les accès SSH et Kubernetes hors du dépôt et du chat.
+Ouvrir le dossier principal `myaudi-api` dans VS Code. Vérifier les changements locaux avant tout rendu. Ne pas réappliquer le stash. Garder les accès SSH et Kubernetes hors du dépôt et du chat.
 
 ## Préparation locale uniquement
 
-Depuis PowerShell à la racine du worktree, ces commandes utilisent le venv du dépôt voisin. Elles ne contactent pas Kubernetes.
+Depuis PowerShell à la racine du projet, ces commandes utilisent son propre venv. Elles ne contactent pas Kubernetes.
 
 ```powershell
-$python = '..\myaudi-api\.venv\Scripts\python.exe'
+$python = '.\.venv\Scripts\python.exe'
 & $python scripts/prepare_homelab.py
 & $python scripts/prepare_homelab.py --check
-& $python -m pytest -p no:cacheprovider -W error -q tests/test_homelab.py tests/test_runtime.py tests/test_publication.py
+& $python -I -S scripts/offline/run.py target tests/test_homelab.py tests/test_runtime.py tests/test_publication.py
 ```
 
 Le générateur écrit `build/homelab-p19.yaml`, ignoré par Git. Il affiche le tag local à utiliser. Le suffixe identifie les fichiers sources, pas le digest de l’image construite. Régénérer après modification. Garder le YAML hors du dépôt GitOps.

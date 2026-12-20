@@ -1,18 +1,11 @@
-## What changed?
-Brief description of the changes.
+## Change and rationale
 
-## Why?
-Motivation — link to issue if applicable (closes #XX).
+Describe the user impact, scope and related issue.
 
-## Type
-- [ ] Feature
-- [ ] Bug fix
-- [ ] Refactor
-- [ ] Docs
-- [ ] Dependencies
+## Verification
 
-## Checklist
-- [ ] Tests pass (`python -m pytest tests/ -v`)
-- [ ] Tested manually with real vehicle (if applicable)
-- [ ] AGENTS.md updated (if architecture changed)
-- [ ] README.md updated (if user-facing changes)
+Record the offline checks run, results, coverage when applicable and any checks skipped with reasons. Use simulated data only. Do not include raw logs or identifiers.
+
+## Security and operations
+
+Summarize relevant changes to permissions, dependencies, secrets handling and network behavior. Document compatibility risks and how to revert the change. Keep production promotion separate.

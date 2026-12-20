@@ -16,15 +16,24 @@ Lis les modules concernés et leurs tests avant de modifier le code. Respecte as
 
 - Utilise uniquement des données fictives et des appels simulés. Ne démarre pas le serveur, le watcher ou la CLI connectée pendant les tests. Aucune action sur un véhicule ni requête Audi réelle pendant le développement.
 - Ne lis, ne modifie et ne publie jamais les fichiers .env privés ni les caches de jetons. Utilise .env.example. Masque identifiants, VIN, coordonnées, clés, S-PIN et jetons dans les sorties.
-- Pour toute action réelle, publication, commande Git destructive ou intervention en production, attends une demande explicite et vérifie la portée. Une demande de préparation de version ne vaut pas autorisation de déployer.
-- Utilise Python 3.12 comme la CI. Lance les tests ciblés puis python -m pytest tests/ -q --tb=short pour les changements Python. Signale les échecs et les vérifications non exécutées. Voir docs/codex.md pour l'installation.
+- Une livraison DEV inclut uniquement la publication DEV normale prévue par la CI. Toute publication supplémentaire, opération Git destructive ou intervention de production nécessite une demande explicite distincte. Préparer une version ne permet pas de la déployer.
+- Utilise Python 3.12 comme la CI. Tests locaux uniquement via `python -I -S scripts/offline/run.py target` ou `full` dans le venv du projet (docs/codex.md). Si le contrôle échoue, arrêter sans lancer pytest directement. Pour les changements Python, exécute target puis full. Signale les échecs et les vérifications non exécutées. Voir docs/codex.md pour l'installation.
 - Quand la délégation est demandée, choisis les rôles utiles dans .codex/agents. Délimite les fichiers de chaque intervenant et vérifie le diff final. Les procédures réutilisables sont dans .agents/skills.
+
+## Autonomie GitHub
+
+Pour une modification du projet, suivre la [procédure GitHub](.agents/skills/myaudi-github/SKILL.md) dans le dossier principal. Enchaîner les étapes autorisées sans demander de feu vert intermédiaire. Corriger les erreurs vérifiables et rendre compte du résultat avec les preuves utiles. Poser une question uniquement si un choix indispensable reste ambigu, si un accès manque ou si l’action dépasse le mandat.
+
+- Une demande de lecture ou de préparation locale reste dans cette limite.
+- Pour une modification à soumettre, mener le travail jusqu’à la PR et au suivi CI. Une PR seule reste ouverte.
+- « Livre en DEV » inclut la PR, la revue, la correction des échecs, la fusion squash sous protections et le contrôle de la publication DEV. Une restriction explicite comme « sans fusion » reste prioritaire.
+- La session principale coordonne Git et GitHub. Les spécialistes exécutent leurs tâches et restituent leurs constats. Aucun contournement des règles GitHub, aucune action PROD ou Audi implicite.
 
 ## Reprise dans VS Code
 
 Voir aussi [l’index technique](docs/README.md) pour les contrats REST et CLI, les tests et l’observabilité, et [la configuration fictive](.env.example).
 
-1. Lire [l’état vérifié et les priorités](docs/project-status.md), puis [le guide Codex](docs/codex.md). Vérifier le dossier, la branche, les changements non suivis, les worktrees et les stashes avant d’écrire. Ne rien nettoyer, écraser ou réaligner implicitement. Si main diverge, partir de la référence distante vérifiée dans un worktree dédié.
+1. Lire [l’état vérifié et les priorités](docs/project-status.md), puis [le guide Codex](docs/codex.md). Vérifier le dossier, la branche, les changements non suivis, les worktrees et les stashes avant d’écrire. Ne rien nettoyer, écraser ou réaligner implicitement. Privilégier une branche dans le dossier principal. Si main diverge, vérifier la référence distante et préserver le travail local. Ne créer un clone ou worktree supplémentaire que sur demande explicite.
 2. Séparer preuves du dépôt, état GitOps souhaité et observations d’exploitation datées. Les notes privées facultatives se trouvent dans le répertoire commun Git, hors des fichiers suivis (voir le guide). Ne jamais y copier de secrets.
 3. Distinguer accord Git, accord de déploiement et autorisation Audi. Ne jamais réutiliser un accord d’une autre session. Auth0, callback, device code, relances et actualisations Home Assistant sont concernés. Ne pas déclencher de rafraîchissement forcé, même pour diagnostiquer.
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "myAudi GitHub"
+  short_description: "Préparer, vérifier et livrer une PR myAudi en DEV"
+  default_prompt: "Utilise $myaudi-github pour traiter la modification demandée et vérifier la CI."
