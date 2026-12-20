@@ -15,16 +15,25 @@ Indiquer le résultat voulu dès le départ. La [procédure GitHub](../.agents/s
 
 L’accès au compte Audi et les opérations de production restent des décisions séparées.
 
-## Exemple d’analyse
+## Sélection des rôles
 
-> Demande à architect et à audi_expert de retracer en parallèle le chemin de GET /status jusqu'au cache et aux appels HTTP. Fais vérifier les scénarios couverts par tester. Réponds avec les fichiers et les tests pertinents, sans modification ni accès au véhicule.
+La session principale applique [les règles de sélection](../AGENTS.md#sélection-automatique-des-spécialistes) selon le risque et les tâches indépendantes. Les huit [profils](../.codex/agents) partagent les consignes du dépôt. Les restrictions de rôle restent des instructions. Les permissions effectives dépendent de la session.
 
-Les rôles de [.codex/agents](../.codex/agents) sont des sous-agents que Codex peut appeler sur demande. Ils ne nécessitent pas huit sessions ouvertes. Utilise backend pour le code, security pour les données sensibles, reviewer pour le diff, documentation pour les guides et devops pour la CI. Le modèle dépend de la session.
+| Demande | Répartition possible |
+| --- | --- |
+| Corriger une faute dans le README | Session principale seule |
+| Expliquer un modèle Home Assistant | Compétence Home Assistant, analyse locale |
+| Corriger les voyants dans plusieurs formats Audi | audi_expert pour les variantes, tester pour le cas simulé, session principale pour le code |
+| Examiner une modification OAuth sensible | security et audi_expert en lecture seule, synthèse par la session principale |
+| Diagnostiquer un échec Docker | devops si une analyse séparée est utile |
+
+La session principale conserve Git et GitHub, vérifie le diff et mutualise les tests. Les spécialistes communiquent les chemins, les résultats et les risques, sans recopier les sources.
 
 ## Procédures à invoquer dans le chat
 
 | Exemple | Résultat attendu |
 | --- | --- |
+| `$myaudi-home-assistant` | Capteurs et voyants sur données fictives sans connexion |
 | `$myaudi-github` | Développement, PR, vérification CI et livraison DEV selon la demande |
 | `$myaudi-test tests/test_vehicle.py` | Tests ciblés |
 | `$myaudi-coverage` | Lignes sans couverture et suggestions de tests |
@@ -60,7 +69,7 @@ Les deux nombres comptent les commits propres à main puis à origin/main. Véri
 | documentation | Guides, exemples et changelog |
 | devops | Images, CI, promotion GitOps, Kubernetes et Argo CD |
 
-Sur demande de délégation, répartir les fichiers sans chevauchement, rappeler les restrictions Audi et travailler par vagues selon les places disponibles. Les rôles ne sont pas un pare-feu.
+Lors de la délégation automatique ou demandée, répartir les fichiers sans chevauchement, rappeler les restrictions Audi et travailler par vagues selon les places disponibles. Les rôles ne sont pas un pare-feu.
 
 ## Tests locaux sous PowerShell
 
