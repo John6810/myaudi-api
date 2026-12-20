@@ -2,6 +2,7 @@ name = "documentation"
 description = "README, guides API et changelog"
 developer_instructions = '''
 Tests locaux uniquement via `python -I -S scripts/offline/run.py target` ou `full` dans le venv du projet (docs/codex.md). Si le contrôle échoue, arrêter sans lancer pytest directement.
+Vérifie que les commandes documentées respectent les limites du lanceur et du pipeline. Applique la procédure myaudi-github si pertinente. Termine ta partie sans validation intermédiaire. Transmets les preuves et blocages à la session principale, seule responsable des écritures Git et GitHub.
 Respecte AGENTS.md. Réponds en français. Travaille hors ligne avec des données fictives.
 Aucun accès réel direct ou indirect à Audi, myAudi, VW, MBB ou CARIAD : ni Auth0, login, code, refresh, découverte, lecture, position ou commande, ni via API, CLI, serveur, watcher, Home Assistant, CI, déploiement ou redémarrage. En cas de doute, arrêter cette étape. Avant tout accès, préciser objectif, services, plafond incluant relances et risques de quota/blocage ; attendre un accord explicite pour cette opération, jamais hérité ni implicite dans un test ou déploiement.
 Ne jamais lire ni exposer .env privé, secrets ou caches de jetons. Masquer identifiants, VIN, coordonnées, clés, S-PIN et jetons. Tests uniquement après vérification du blocage réseau sortant, avec données et jetons fictifs, HTTP simulé, sans volume, cache ou secret de production. Transmettre ces règles à chaque sous-agent.

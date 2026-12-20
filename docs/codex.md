@@ -2,7 +2,20 @@
 
 Ouvre la racine du dépôt dans VS Code, puis démarre une nouvelle session avec Codex et ton compte ChatGPT. Pour travailler sur les fichiers locaux, sélectionne la branche courante. Une nouvelle copie de travail Git ne contiendra les fichiers de configuration qu'après leur commit sur la branche de départ.
 
-## Première demande
+## Travail autonome
+
+Indiquer le résultat voulu dès le départ. La [procédure GitHub](../.agents/skills/myaudi-github/SKILL.md) permet à la session principale de traiter les contrôles et les corrections sans attendre une réponse à chaque étape. Les agents agissent pendant la session. Cette configuration ne crée pas de service de surveillance.
+
+| Demande | Point d’arrêt |
+| --- | --- |
+| « Analyse les erreurs de CI en lecture seule » | Diagnostic sans modification |
+| « Corrige et teste localement » | Changements locaux et tests hors ligne |
+| « Corrige et ouvre une PR » | PR ouverte, contrôles vérifiés |
+| « Corrige et livre en DEV » | Fusion protégée et vérification du pipeline DEV si tous les contrôles passent |
+
+L’accès au compte Audi et les opérations de production restent des décisions séparées.
+
+## Exemple d’analyse
 
 > Demande à architect et à audi_expert de retracer en parallèle le chemin de GET /status jusqu'au cache et aux appels HTTP. Fais vérifier les scénarios couverts par tester. Réponds avec les fichiers et les tests pertinents, sans modification ni accès au véhicule.
 
@@ -12,6 +25,7 @@ Les rôles de [.codex/agents](../.codex/agents) sont des sous-agents que Codex p
 
 | Exemple | Résultat attendu |
 | --- | --- |
+| `$myaudi-github` | Développement, PR, vérification CI et livraison DEV selon la demande |
 | `$myaudi-test tests/test_vehicle.py` | Tests ciblés |
 | `$myaudi-coverage` | Lignes sans couverture et suggestions de tests |
 | `$myaudi-explain-oauth` | Parcours de connexion et renouvellement |
@@ -42,7 +56,7 @@ Les deux nombres comptent les commits propres à main puis à origin/main. Véri
 | backend | Python, asyncio, CLI et FastAPI |
 | security | Confidentialité, journaux et commandes |
 | tester | Régressions sur simulations |
-| reviewer | Diff complet, risques et verdict |
+| reviewer | Diff complet, risques et corrections |
 | documentation | Guides, exemples et changelog |
 | devops | Images, CI, promotion GitOps, Kubernetes et Argo CD |
 
