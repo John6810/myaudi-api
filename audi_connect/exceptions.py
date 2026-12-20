@@ -9,6 +9,14 @@ class AuthenticationError(AudiConnectError):
     """Raised when authentication fails (bad credentials, expired session, etc.)."""
 
 
+class DeviceGrantRefused(AuthenticationError):
+    """The issuer does not allow this client to use the device grant."""
+
+
+class AssertionRejected(AuthenticationError):
+    """The legacy authorization-code exchange rejected the app assertion."""
+
+
 class VehicleListUnavailable(AuthenticationError):
     """Temporary upstream failure during vehicle list validation."""
 

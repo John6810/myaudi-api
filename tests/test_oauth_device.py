@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from audi_connect.exceptions import AuthenticationError
+from audi_connect.exceptions import AuthenticationError, DeviceGrantRefused
 from audi_connect.oauth import (
     DEVICE_CODE_GRANT_TYPE,
     AudiOAuth,
@@ -151,15 +151,25 @@ class TestPollDeviceToken:
         assert sleep.await_args_list[-1].args[0] == 7
 
     @pytest.mark.asyncio
-    async def test_hard_error_raises(self):
-        oauth, _ = _oauth_with_requests([
-            _txt({"error": "access_denied", "error_description": "user declined"}),
+    @pytest.mark.parametrize("error, expected", [
+        ("access_denied", AuthenticationError),
+        ("unauthorized_client", DeviceGrantRefused),
+        ("private-marker", AuthenticationError),
+    ])
+    async def test_hard_error_stops_polling_without_echoing_details(self, error, expected, caplog):
+        oauth, api = _oauth_with_requests([
+            _txt({"error": error, "error_description": "user declined private-marker"}),
         ])
         with patch("audi_connect.oauth.asyncio.sleep", new=AsyncMock()):
-            with pytest.raises(AuthenticationError, match="user declined"):
+            with pytest.raises(expected) as exc:
                 await oauth._poll_device_token(
                     "https://token", "devcode", "client", {"interval": 1, "expires_in": 600}
                 )
+        api.request.assert_awaited_once()
+        assert type(exc.value) is expected
+        if error == "access_denied":
+            assert "access_denied" in str(exc.value)
+        assert "private-marker" not in str(exc.value) + caplog.text
 
     @pytest.mark.asyncio
     async def test_timeout_raises(self):
@@ -174,6 +184,49 @@ class TestPollDeviceToken:
 
 
 class TestLoginDeviceCode:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["expires_in", "interval"])
+    async def test_invalid_timing_is_private_and_never_polled(self, field):
+        oauth, api = _oauth_with_requests([_txt({"device_code": "mock", field: "private-marker"})])
+        oauth._fetch_login_config = AsyncMock(return_value={
+            "client_id": "mock",
+            "device_authorization_endpoint": "https://idp.invalid/device",
+            "token_endpoint": "https://idp.invalid/token",
+        })
+        with pytest.raises(AuthenticationError, match="Invalid device authorization timing") as exc:
+            await oauth.login_device_code(on_verification=MagicMock())
+        assert "private-marker" not in str(exc.value)
+        api.request.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body, expected", [
+        (json.dumps({
+            "error": "unauthorized_client",
+            "error_description": "client is not allowed to use the device_code grant",
+            "trace": "private-marker",
+        }), DeviceGrantRefused),
+        (json.dumps({"error": "invalid_client", "error_description": "unauthorized_client private-marker"}),
+         AuthenticationError),
+        ("<html>private-marker</html>", AuthenticationError),
+        ("null", AuthenticationError),
+    ], ids=["eu-grant-refused", "other-client-error", "non-json", "null"])
+    async def test_refusal_precedes_verification_and_polling(self, body, expected, caplog):
+        oauth, api = _oauth_with_requests([(MagicMock(status=403), body)])
+        oauth._fetch_login_config = AsyncMock(return_value={
+            "client_id": "mock",
+            "device_authorization_endpoint": "https://idp.invalid/device",
+            "token_endpoint": "https://idp.invalid/token",
+        })
+        oauth._poll_device_token = AsyncMock()
+        callback = MagicMock()
+        with pytest.raises(AuthenticationError) as exc:
+            await oauth.login_device_code(on_verification=callback)
+        assert type(exc.value) is expected
+        assert "private-marker" not in str(exc.value) + caplog.text
+        api.request.assert_awaited_once()
+        callback.assert_not_called()
+        oauth._poll_device_token.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_device_code_can_expire_during_verification_callback(self, monkeypatch):
         oauth, api = _oauth_with_requests([_txt({"device_code": "mock", "expires_in": 10})])

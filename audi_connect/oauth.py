@@ -17,8 +17,10 @@ from bs4 import BeautifulSoup
 from .api import AudiAPI
 from .endpoints import cariad_url
 from .exceptions import (
+    AssertionRejected,
     AuthenticationError,
     CountryNotSupportedError,
+    DeviceGrantRefused,
     RefreshTokenRejected,
     RequestTimeoutError,
     TokenRefreshError,
@@ -27,20 +29,48 @@ from .exceptions import (
 _LOGGER = logging.getLogger(__name__)
 
 # OAuth 2.0 Device Authorization Grant (RFC 8628).
-# Since July 2026 Audi enforces Play Integrity attestation on the password
-# (authorization-code) token exchange in Europe, so the legacy login can no
-# longer complete there. The device-code flow does not hit that exchange and is
-# therefore the working path for EU accounts. US/CA/CN keep the password flow.
+# Legacy grant selection only. An issuer can refuse device authorization
+# independently of the app assertion required by the password flow.
 DEVICE_CODE_SCOPE = "openid mbb profile badge cars dealers vin"  # "mbb" needed for legacy lock/unlock/trips/climate
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 DEVICE_AUTH_ENDPOINT_FALLBACK = "https://identity.vwgroup.io/oidc/v1/device_authorization"
-# Regions where attestation is NOT enforced and the legacy password flow still works.
 PASSWORD_FLOW_REGIONS = frozenset({"US", "CA", "CN"})
 
 
 def uses_device_code(country: str | None) -> bool:
-    """True if the region must authenticate via the device-code flow (Europe)."""
+    """True if legacy login selects device authorization for this region."""
     return (country or "DE").upper() not in PASSWORD_FLOW_REGIONS
+
+
+def _login_response(text: str, *, device: bool) -> dict:
+    """Classify known issuer errors without propagating private response data."""
+    try:
+        payload = json.loads(text)
+    except (ValueError, TypeError):
+        payload = None
+    if not isinstance(payload, dict):
+        raise AuthenticationError("Invalid OAuth login response")
+    error = payload.get("error")
+    if device and error == "unauthorized_client":
+        raise DeviceGrantRefused("Device grant refused: unauthorized_client")
+    if not device and error == "invalid assertion headers":
+        raise AssertionRejected("IDK token exchange rejected the app assertion")
+    return payload
+
+
+def _has_grant(payload: dict, key: str) -> bool:
+    value = payload.get(key)
+    return "error" not in payload and isinstance(value, str) and bool(value.strip())
+
+
+def _device_seconds(value: object) -> int:
+    # int() errors may include the raw issuer value.
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise AuthenticationError("Invalid device authorization timing")
 
 
 class AudiOAuth:
@@ -191,10 +221,8 @@ class AudiOAuth:
     async def login(self, user: str, password: str) -> dict:
         """Password (authorization-code) login flow — non-device-code regions only.
 
-        EU regions must use login_device_code() instead: Audi enforces Play
-        Integrity attestation on the code-exchange step (step 9) there, which
-        returns "invalid assertion headers". Returns a dict with all tokens and
-        OAuth state needed by the client.
+        Forcing this flow in Europe can fail at the app assertion check.
+        Browser sign-in is a separate, explicit Auth0 flow.
         """
         config = await self._fetch_login_config()
         client_id = config["client_id"]
@@ -317,12 +345,10 @@ class AudiOAuth:
             "POST", token_endpoint, encoded_tokenreq_data,
             headers=headers, allow_redirects=False, rsp_wtxt=True,
         )
-        bearer_token_json = json.loads(bearer_token_rsptxt)
-        if "access_token" not in bearer_token_json:
+        bearer_token_json = _login_response(bearer_token_rsptxt, device=False)
+        if not _has_grant(bearer_token_json, "access_token"):
             _LOGGER.error("Token exchange failed")
-            raise AuthenticationError(
-                f"IDK token exchange did not return an access_token: {bearer_token_rsptxt[:500]}"
-            )
+            raise AuthenticationError("IDK token exchange did not return an access_token")
 
         return await self._finalize_session(bearer_token_json, config)
 
@@ -361,12 +387,10 @@ class AudiOAuth:
             "POST", device_authorization_endpoint, device_req_data,
             headers=headers, allow_redirects=False, rsp_wtxt=True,
         )
-        device_init = json.loads(device_rsptxt)
-        if "device_code" not in device_init:
+        device_init = _login_response(device_rsptxt, device=True)
+        if not _has_grant(device_init, "device_code"):
             _LOGGER.error("Device authorization failed")
-            raise AuthenticationError(
-                f"Device authorization did not return a device_code: {device_rsptxt[:500]}"
-            )
+            raise AuthenticationError("Device authorization did not return a device_code")
 
         # A synchronous notification callback can consume the whole lifetime.
         deadline = self._device_deadline(device_init)
@@ -396,7 +420,7 @@ class AudiOAuth:
 
     @staticmethod
     def _device_deadline(device_init: dict) -> float:
-        expires_in = min(int(device_init.get("expires_in", 600)), 600)
+        expires_in = min(_device_seconds(device_init.get("expires_in", 600)), 600)
         return asyncio.get_running_loop().time() + expires_in
 
     async def _poll_device_token(
@@ -409,7 +433,7 @@ class AudiOAuth:
         `authorization_pending`, back off on `slow_down`, until an access token
         arrives or the request expires.
         """
-        interval = max(int(device_init.get("interval", 5)), 1)
+        interval = max(_device_seconds(device_init.get("interval", 5)), 1)
         loop = asyncio.get_running_loop()
         if deadline is None:
             deadline = self._device_deadline(device_init)
@@ -438,21 +462,20 @@ class AudiOAuth:
                 "POST", token_endpoint, poll_data,
                 headers=headers, allow_redirects=False, rsp_wtxt=True, single_attempt=True,
             )
-            poll = json.loads(poll_rsptxt)
-            if "access_token" in poll:
+            poll = _login_response(poll_rsptxt, device=True)
+            if _has_grant(poll, "access_token"):
                 _LOGGER.debug("Device authorization approved.")
                 return poll
             error = poll.get("error")
-            _LOGGER.debug("Device authorization pending")
             if error == "authorization_pending":
+                _LOGGER.debug("Device authorization pending")
                 continue
             if error == "slow_down":
                 interval += 5
                 continue
-            raise AuthenticationError(
-                f"Device authorization failed: "
-                f"{poll.get('error_description') or error or poll}"
-            )
+            if error == "access_denied":
+                raise AuthenticationError("Device authorization failed: access_denied")
+            raise AuthenticationError("Device authorization failed")
 
         raise AuthenticationError(
             "Device authorization timed out before the user approved the request."

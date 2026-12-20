@@ -21,8 +21,10 @@ from audi_connect.auth0 import uses_auth0
 from audi_connect.connection import connect_and_get_vehicles, create_session
 from audi_connect.exceptions import (
     AudiConnectError,
+    AssertionRejected,
     AuthenticationError,
     CountryNotSupportedError,
+    DeviceGrantRefused,
     RefreshTokenRejected,
     RequestTimeoutError,
     SpinRequiredError,
@@ -44,8 +46,21 @@ DEFAULT_VIN = os.getenv("AUDI_DEFAULT_VIN")
 MIN_WATCH_INTERVAL = 15 * 60
 
 
-def _format_error(e: Exception, *, include_details: bool = True) -> str:
+def _format_error(e: Exception, *, include_details: bool = True, country: str | None = None) -> str:
     """Convert exceptions to messages; CLI output must omit upstream details."""
+    if isinstance(e, (DeviceGrantRefused, AssertionRejected)):
+        message = (
+            "Device authorization refused (unauthorized_client)."
+            if isinstance(e, DeviceGrantRefused)
+            else "Legacy token exchange refused (invalid assertion headers)."
+        )
+        message += " This does not indicate a wrong password. Do not retry the legacy flow."
+        if country and len(country) == 2 and country.isascii() and country.isalpha() and uses_auth0(country):
+            message += (
+                f" For a new Auth0 session, use 'python main.py -c {country.upper()} login'"
+                " in a private terminal on the browser host. This contacts Audi."
+            )
+        return message
     if isinstance(e, AuthenticationError):
         return "Authentication failed. Check your AUDI_USERNAME and AUDI_PASSWORD."
     if isinstance(e, SpinRequiredError):
@@ -405,19 +420,26 @@ def cmd_setup(args):
             return
 
     print("\n--- Audi Connect Setup ---\n")
-    username = input("myAudi email: ").strip()
-    password = getpass.getpass("myAudi password: ").strip()
     country = input("Country code [DE]: ").strip().upper() or "DE"
+    if len(country) != 2 or not country.isascii() or not country.isalpha():
+        raise SystemExit("Expected a two-letter country code.")
+    browser = uses_auth0(country) and input(
+        "Use browser sign-in (Auth0) instead of legacy credentials? [Y/n] "
+    ).strip().lower() not in {"n", "no"}
+    lines = [f"AUDI_COUNTRY={country}"]
+    if browser:
+        lines.append("AUDI_AUTH0_ONLY=1")
+    else:
+        username = input("myAudi email: ").strip()
+        password = getpass.getpass("myAudi password: ").strip()
+        lines.extend([f"AUDI_USERNAME={username}", f"AUDI_PASSWORD={password}"])
     spin = getpass.getpass("S-PIN (for lock/unlock, leave empty to skip): ").strip()
-    api_level = input("API level (0=legacy, 1=new CARIAD) [1]: ").strip() or "1"
+    api_level = "1"
+    if not browser:
+        api_level = input("API level (0=legacy, 1=new CARIAD) [1]: ").strip() or "1"
     default_vin = input("Default VIN (leave empty to skip): ").strip()
     webhook_url = input("Webhook URL for notifications (leave empty to skip): ").strip()
 
-    lines = [
-        f"AUDI_USERNAME={username}",
-        f"AUDI_PASSWORD={password}",
-        f"AUDI_COUNTRY={country}",
-    ]
     if spin:
         lines.append(f"AUDI_SPIN={spin}")
     lines.append(f"AUDI_API_LEVEL={api_level}")
@@ -430,7 +452,11 @@ def cmd_setup(args):
         f.write("\n".join(lines) + "\n")
 
     print(f"\n.env saved to {env_path}")
-    print("Test your connection with: python main.py status --brief")
+    if browser:
+        print(f"For a new session only: python main.py -c {country} login")
+        print("This contacts Audi. Use a private terminal on the browser host. Never share the callback.")
+    else:
+        print("Test your connection with: python main.py status --brief")
 
 
 def main():
@@ -449,8 +475,9 @@ Examples:
   python main.py watch --interval 900       # Monitor changes every 15 min (Audi rate limit min)
 
 Environment variables (or .env file):
-  AUDI_USERNAME      myAudi account email
-  AUDI_PASSWORD      Password
+  AUDI_AUTH0_ONLY    Require a saved Auth0 session (1)
+  AUDI_USERNAME      Legacy myAudi account email
+  AUDI_PASSWORD      Legacy password
   AUDI_COUNTRY       Country code (DE, FR, US, etc.)
   AUDI_SPIN          S-PIN (for lock/unlock)
   AUDI_API_LEVEL     API level (0=legacy, 1=new)
@@ -566,7 +593,7 @@ Environment variables (or .env file):
             elif args.auth0_only and isinstance(e, (AuthenticationError, RefreshTokenRejected)):
                 print("Auth0 session or vehicle inventory unavailable. Check the session before using 'python main.py login'.")
             else:
-                print(f"\n{_format_error(e, include_details=False)}")
+                print(f"\n{_format_error(e, include_details=False, country=args.country)}")
             sys.exit(1)
     else:
         parser.print_help()

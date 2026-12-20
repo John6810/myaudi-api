@@ -60,17 +60,18 @@ Run the interactive setup to create your `.env` file:
 python main.py setup
 ```
 
+In Europe and Canada, accept the browser sign-in default for new installations. Setup only writes configuration; it does not contact Audi. For an existing installation, see [recovery after a legacy refusal](docs/oauth-flow.md#recovering-from-a-legacy-rejection-germany-example) before replacing anything.
+
 Or copy the template:
 
 ```bash
 cp .env.example .env
 ```
 
-Or create `.env` manually:
+Or create `.env` manually for a provisioned Auth0 session:
 
 ```env
-AUDI_USERNAME=your.email@example.com
-AUDI_PASSWORD=your_password
+AUDI_AUTH0_ONLY=1
 AUDI_COUNTRY=DE
 AUDI_SPIN=1234
 AUDI_API_LEVEL=1
@@ -82,8 +83,9 @@ AUDI_WEBHOOK_URL=https://n8n.example.com/webhook/audi
 
 | Variable | Description | Default |
 |---|---|---|
-| `AUDI_USERNAME` | myAudi account email | (required) |
-| `AUDI_PASSWORD` | Password | (required) |
+| `AUDI_AUTH0_ONLY` | Require an existing Auth0 session, with no legacy fallback | `0` (CLI also selects strict mode without complete credentials in eligible markets) |
+| `AUDI_USERNAME` | myAudi account email | Legacy only |
+| `AUDI_PASSWORD` | Password | Legacy only |
 | `AUDI_COUNTRY` | Country code (DE, FR, US, etc.) | `DE` |
 | `AUDI_SPIN` | S-PIN for lock/unlock | (optional) |
 | `AUDI_API_LEVEL` | `0` = legacy MBB, `1` = new CARIAD API | `1` |
@@ -144,11 +146,11 @@ docker build -t audi-connect .
 docker run --env-file .env --mount type=volume,source=myaudi-home,target=/data -p 127.0.0.1:8000:8000 audi-connect
 ```
 
-For European accounts, **before starting the server**, [complete approval privately with the CLI](docs/oauth-flow.md#device-authorization-europe). The server image does not include the CLI. Seed the private `myaudi-home` volume with the resulting session using a secure transfer, not build arguments or logs. Server logs never display the approval link or code. An empty volume alone cannot authorize a new account.
+For European accounts, **before starting the server**, [provision Auth0 privately with the CLI](docs/oauth-flow.md#interactive-auth0-sign-in-for-europe-and-canada) and set `AUDI_AUTH0_ONLY=1`. The server image does not include the CLI. Seed the private `myaudi-home` volume with the resulting session using a secure transfer, not build arguments or logs. An empty volume alone cannot authorize a new account.
 
 ### Kubernetes
 
-Inject `AUDI_USERNAME`, `AUDI_PASSWORD`, `AUDI_API_KEY` and applicable optional settings from a managed Secret via `envFrom`. Do not place values in command history. Keep one replica with a `Recreate` strategy; see [deployment](docs/deployment.md).
+Inject `AUDI_API_KEY` and applicable settings from a managed Secret via `envFrom`. Use `AUDI_AUTH0_ONLY=1` with a provisioned Auth0 session instead of legacy credentials. Do not place values in command history. Keep one replica with a `Recreate` strategy; see [deployment](docs/deployment.md).
 
 ### Authentication
 
@@ -164,8 +166,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 Add it to your `.env` along with the other required vars:
 
 ```env
-AUDI_USERNAME=your.email@example.com
-AUDI_PASSWORD=your_password
+AUDI_AUTH0_ONLY=1
 AUDI_COUNTRY=DE
 AUDI_SPIN=1234
 AUDI_API_LEVEL=1
@@ -400,9 +401,9 @@ The offline suite covers: authentication flow, OAuth helpers, OAuthState datacla
 
 ## How It Works
 
-Market configuration and OpenID discovery are shared. US, CA and CN use the password and PKCE flow; other markets, including Europe, use device authorization. Both paths obtain IDK credentials, exchange them for AZS credentials and register and refresh the MBB client.
+Explicit browser sign-in uses Auth0 with PKCE and a local callback. The legacy paths use market configuration and OpenID discovery: US, CA and CN use password login; other markets use device authorization, which can be refused even with valid credentials.
 
-Three tokens are managed in parallel:
+Only the legacy paths manage three token families in parallel:
 - **IDK/CARIAD**: for the new vehicle API
 - **AZS**: for the Audi GraphQL API (vehicle list)
 - **MBB/VW**: for the legacy API (trips, lock/unlock)
