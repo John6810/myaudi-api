@@ -4,15 +4,15 @@ Start with [agent rules](../AGENTS.md) and [local checks](codex.md). Recheck Git
 
 ## Verified evidence
 
-- Application main: `db783cb` (PR #69). PRs #64–69 merged: Codex migration and command hardening, DEV verification and Docker actions, multi-document GitOps validation, Auth0 session recovery and warning lights, then explicit browser login and dependency alignment. PRs #57–61 and #63 closed without merge.
-- PR #69 GitHub validation: 860 passed, 92.50% coverage, pip check and critical Ruff checks passed (run 50523447759). The three required checks are python-offline, locked-dependencies and image. DEV and the PROD proposal succeeded for this revision. Both publication flags were enabled and production had a reviewer rule. This is not permission to publish.
-- Separate private GitOps repository: the reviewed manifest uses a digest, one replica and Recreate. No live cluster, storage, Home Assistant or account state was checked. Keep site-specific details in the private local note.
-- Python 3.12. [Runtime ranges](../requirements.txt) and [hashed pins](../requirements.lock) agree. [Development tools](../requirements-dev.txt) have separate constraints. Open application PRs #70 (PyYAML) and #71 (httpx2) had three green checks each; neither change is on main.
+- Application main: `c1ed8d6` (PR #78). [GitHub validation](https://github.com/John6810/myaudi-api/actions/runs/50601703512): 942 tests passed, 93.17% coverage. This is evidence for that revision, not a deployment record.
+- PR #69 restored explicit browser login. PR #76 added EU Auth0 guidance and classified legacy refusals. PR #77 persisted the one-shot startup guard across restarts; #78 added GitOps validation for a directory-only repair. See [session lifecycle](auth-lifecycle.md) and [deployment gates](deployment.md).
+- PRs #70 and #71 merged the PyYAML and httpx2 development dependency updates. PRs #72–75 updated contributor guidance, offline isolation, Home Assistant triage and branch cleanup. Use Python 3.12 and the [offline launcher](codex.md).
+- Keep desired GitOps state and dated runtime observations separate from application CI. Record site-specific details only in the private local note. Neither CI nor service readiness proves natural session renewal or fresh Home Assistant data.
 
 ## Next review
 
 - **P0 before live work:** verify the exact operation, maximum traffic including retries, approval and rollback evidence. Stop on uncertain session rotation, 429 or missing storage guarantees. See [runbook](runbook.md).
-- **P1:** review the two dependency proposals against the current lock and test matrix. Reconcile divergent local branches only after preserving local work and reviewing patch equivalence. Plan a separate isolated restore rehearsal with synthetic data; actual recovery remains unverified.
-- **P2:** check documentation links and agent configuration automatically; revisit historical migration notes when updating guides. Do not start unrelated infrastructure work.
+- **P1:** compare 24–48 hours of existing, sanitized observations for natural refreshes, authentication failures, throttling and [Home Assistant](home-assistant.md) capture times. If no refresh was due or evidence is missing, record the result as unknown. Do not trigger an update to fill gaps.
+- **P2:** distinguish a synthetic session restore from [image rollback](rollback.md) and storage recovery. Never replay an older rotated session. A passing simulation does not establish live recoverability.
 
 For the next handoff record revision, PR repository, validation source, outstanding risks and unexecuted checks. Never carry forward an authorization.

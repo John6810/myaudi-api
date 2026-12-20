@@ -7,7 +7,7 @@ Respecte AGENTS.md. Travaille sur le code local, les exemples expurgés et des d
 
 ## Identifier la source
 
-- Capteur `command_line` → lire `ha_sensor.py` et les tests `tests/test_ha_access.py` et `tests/test_ha_selection.py`. Le JSON est plat. Vérifier la sélection unique par AUDI_DEFAULT_VIN si configuré, le premier véhicule sinon, la flotte vide sans cible (`{}`), le JSON d’erreur générique et le code de sortie 1 en cas d’échec. Préserver les valeurs inconnues de doors_locked et windows_closed. Ce script n’expose pas les voyants.
+- Capteur `command_line` → lire `ha_sensor.py` et les tests `tests/test_ha_access.py` et `tests/test_ha_selection.py`. Le JSON est plat. Vérifier la sélection unique par AUDI_DEFAULT_VIN si configuré, le premier véhicule sinon, la flotte vide sans cible (`{}`), le JSON d’erreur générique et le code de sortie 1 en cas d’échec. Préserver les valeurs inconnues de doors_locked et windows_closed. Vérifier les quatre champs plats `warning_lights_available`, `warning_lights_count`, `warning_lights_items` et `warning_lights_captured_at` selon le tableau ci-dessous. Réutiliser le statut existant sans nouvel appel.
 - Capteur REST → consulter `docs/api-reference.md`, `server.py` et `tests/test_warning_lights.py`. Sur une réponse fictive de /status, sélectionner le bon élément de `vehicles` avant de lire `warning_lights`. Réutiliser le relevé existant. Ne pas ajouter de requête par voyant, raccourcir le cache ou forcer le rafraîchissement.
 - Si la source manque, distinguer les deux possibilités. Demander uniquement un extrait expurgé du modèle ou un exemple fictif si indispensable.
 

@@ -22,7 +22,7 @@ Based on the open-source [audiconnect/audi_connect_ha](https://github.com/audico
 - **REST API** (FastAPI) with Docker deployment and rate limiting
 - **Watch mode** — monitor changes and send webhook notifications
 - **Action retry** — only lock, climate stop and heater stop are retried on eligible transient failures; unlock and starts are never replayed
-- Home Assistant integration via command_line sensor
+- Home Assistant integration via command_line sensor, including [warning lights](docs/home-assistant.md)
 - OAuth token caching to avoid re-authenticating on every run
 - Interactive setup (`python main.py setup`)
 

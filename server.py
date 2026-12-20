@@ -62,7 +62,7 @@ import aiohttp
 import certifi
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
@@ -184,6 +184,37 @@ if _raw_watch_interval > 0 and _raw_watch_interval < MIN_WATCH_INTERVAL:
 # ---------------------------------------------------------------------------
 # Prometheus metrics (business-level — HTTP metrics added by Instrumentator)
 # ---------------------------------------------------------------------------
+audi_upstream_requests_total = Counter(
+    "audi_upstream_requests_total",
+    "AudiAPI HTTP attempts, including transport retries but not local refusals.",
+)
+audi_upstream_responses_total = Counter(
+    "audi_upstream_responses_total",
+    "AudiAPI HTTP responses grouped by selected status codes.",
+    ["status"],
+)
+_response_counters = {
+    status: audi_upstream_responses_total.labels(status=str(status))
+    for status in (401, 403, 429)
+}
+_other_responses = audi_upstream_responses_total.labels(status="other")
+_last_denial = Gauge(
+    "audi_upstream_last_denial_timestamp_seconds",
+    "Unix time of the last selected HTTP denial since process start, or zero.",
+    ["status"],
+)
+_denial_times = {code: _last_denial.labels(status=str(code)) for code in _response_counters}
+
+
+def _observe_http(status: int | None) -> None:
+    if status is None:
+        audi_upstream_requests_total.inc()
+    else:
+        _response_counters.get(status, _other_responses).inc()
+        if status in _denial_times:
+            _denial_times[status].set_to_current_time()
+
+
 audi_auth_refresh_total = Counter(
     "audi_auth_refresh_total",
     "Audi Connect login or token-refresh attempts. result is one "
@@ -191,6 +222,9 @@ audi_auth_refresh_total = Counter(
     "refresh_failure (incremental token refresh).",
     ["result"],
 )
+for _result in ("success", "failure", "refresh_success", "refresh_failure"):
+    audi_auth_refresh_total.labels(result=_result)
+
 audi_cache_operation_total = Counter(
     "audi_cache_operation_total",
     "Vehicle data cache events.",
@@ -242,13 +276,33 @@ class AudiClient:
         self.latest_actions: dict[tuple[str, str], object] = {}
         self.action_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
+    @staticmethod
+    def _auth0_refresh_interval(expiry: float) -> float:
+        return min(TOKEN_REFRESH_INTERVAL, max(1, expiry - min(300, expiry / 2)))
+
+    def auth0_remaining(self, *, refresh: bool) -> float:
+        """Read the service session clock only; never restore or renew at scrape time."""
+        auth = self._auth
+        if not AUTH0_ONLY or not self.authenticated or auth is None:
+            return float("nan")
+        expiry = (auth.audi_token or {}).get("expires_in")
+        if not isinstance(expiry, (int, float)) or not 0 < expiry < float("inf"):
+            return float("nan")
+        interval = self._auth0_refresh_interval(expiry) if refresh else expiry
+        return max(0.0, interval - (monotonic() - self._auth_time))
+
+    @property
+    def upstream_backoff(self) -> float:
+        auth = self._auth
+        return auth.retry_after if auth is not None else 0.0
+
     def _needs_refresh(self) -> bool:
         if not self.authenticated:
             return True
         interval = TOKEN_REFRESH_INTERVAL
         if AUTH0_ONLY and self._auth is not None:
             expiry = self._auth.audi_token["expires_in"]
-            interval = min(interval, max(1, expiry - min(300, expiry / 2)))
+            interval = self._auth0_refresh_interval(expiry)
         return (monotonic() - self._auth_time) >= interval
 
     @property
@@ -286,12 +340,12 @@ class AudiClient:
                     # False — no usable auth context (e.g. missing refresh
                     # token): fall through to full login.
                 except RefreshTokenRejected:
+                    audi_auth_refresh_total.labels(result="refresh_failure").inc()
                     if AUTH0_ONLY:
                         self._auth_retry_after = float("inf")
                         self.authenticated = False
                         return False
                     log.warning("Refresh grant rejected; starting a new session")
-                    audi_auth_refresh_total.labels(result="refresh_failure").inc()
                 except Exception as exc:
                     self._auth_retry_after = float("inf") if AUTH0_ONLY else monotonic() + AUTH_FAILURE_COOLDOWN
                     log.warning("Refresh unavailable: %s", type(exc).__name__)
@@ -313,6 +367,7 @@ class AudiClient:
                 self._session = aiohttp.ClientSession(connector=connector)
 
             api = AudiAPI(self._session)
+            api.observe_http = _observe_http
             self._auth = AudiAuth(api, country=AUDI_COUNTRY, spin=AUDI_SPIN, api_level=AUDI_API_LEVEL)
 
             def _on_verification(_info: dict) -> None:
@@ -462,6 +517,23 @@ class AudiClient:
 # ---------------------------------------------------------------------------
 client = AudiClient()
 
+Gauge(
+    "audi_upstream_backoff_seconds",
+    "Remaining HTTP 429 backoff on the active service transport.",
+).set_function(lambda: client.upstream_backoff)
+Gauge(
+    "audi_auth0_refresh_due_seconds",
+    "Seconds until Auth0 refresh is due on demand, or NaN if unknown.",
+).set_function(lambda: client.auth0_remaining(refresh=True))
+Gauge(
+    "audi_auth0_access_expires_seconds",
+    "Seconds until Auth0 access token expiry, or NaN if unknown.",
+).set_function(lambda: client.auth0_remaining(refresh=False))
+Gauge(
+    "audi_auth_blocked",
+    "One when automatic service authentication is indefinitely suspended.",
+).set_function(lambda: float(client._auth_retry_after == float("inf")))
+
 
 # Date (local TZ) on which the last goodnight check fired. Used to ensure
 # a single fire per day across multiple watcher cycles. None = never fired.
@@ -602,7 +674,9 @@ async def _startup_probe() -> None:
         return
     try:
         async with create_session() as session:
-            auth = AudiAuth(ProbeAPI(session), country=AUDI_COUNTRY)
+            api = ProbeAPI(session)
+            api.observe_http = _observe_http
+            auth = AudiAuth(api, country=AUDI_COUNTRY)
             await auth.login("", "", auth0_only=True, refresh_after=TOKEN_REFRESH_INTERVAL)
     except Exception as exc:
         log.error("Startup probe failed: %s", type(exc).__name__)

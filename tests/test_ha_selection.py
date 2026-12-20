@@ -47,12 +47,35 @@ def test_sensor_selects_one_vehicle(fleet, monkeypatch, capsys, configured, reve
         "battery_soc": None, "charging_state": None, "plug_state": None,
         "latitude": 0.0, "longitude": -1.25,
         "doors_locked": None, "windows_closed": None, "climatisation": None,
+        "warning_lights_available": False, "warning_lights_count": None,
+        "warning_lights_items": None, "warning_lights_captured_at": None,
     }
     for car in fleet:
         if car.vin == selected:
             car._auth.get_stored_vehicle_data.assert_awaited_once_with(selected)
         else:
             assert not car._auth.method_calls
+
+
+@pytest.mark.parametrize("lamps, expected", [
+    (None, None), ([], []), ([{"text": "Demo", "icon": "private"}], [{"text": "Demo"}]),
+])
+def test_sensor_reuses_warning_report(fleet, capsys, lamps, expected):
+    auth = fleet[0]._auth
+    stamp = "2026-01-01T10:00:00Z"
+    auth.get_stored_vehicle_data.return_value["vehicleHealthWarnings"] = {
+        "warningLights": {"value": {"warningLights": lamps, "carCapturedTimestamp": stamp}}
+    }
+    ha_sensor.main()
+    data = json.loads(capsys.readouterr().out)
+    assert data["warning_lights_available"] is (expected is not None)
+    assert data["warning_lights_count"] == (None if expected is None else len(expected))
+    assert data["warning_lights_items"] == expected
+    assert data["warning_lights_captured_at"] == (None if expected is None else stamp)
+    auth.get_stored_vehicle_data.assert_awaited_once_with("DEMO-A")
+    auth.get_stored_position.assert_awaited_once_with("DEMO-A")
+    auth.get_tripdata.assert_not_awaited()
+    assert not fleet[1]._auth.method_calls
 
 
 @pytest.mark.parametrize("flag, strict", [(None, False), ("0", False), ("1", True)])

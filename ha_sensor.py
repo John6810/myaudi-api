@@ -45,6 +45,7 @@ async def get_vehicle_data() -> dict:
 
         pos = vehicle.position
         locked, closed = vehicle.sensor_access
+        warnings = vehicle.warning_lights
         return {
             "vin": vehicle.vin,
             "model": vehicle.model,
@@ -58,6 +59,10 @@ async def get_vehicle_data() -> dict:
             "doors_locked": locked,
             "windows_closed": closed,
             "climatisation": vehicle.climatisation_state,
+            "warning_lights_available": warnings["available"],
+            "warning_lights_count": warnings["count"],
+            "warning_lights_items": warnings["items"],
+            "warning_lights_captured_at": warnings["captured_at"],
         }
 
 

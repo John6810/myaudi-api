@@ -18,6 +18,25 @@ If device authorization returns `unauthorized_client` before an approval link ap
 
 See [issue #62](https://github.com/John6810/myaudi-api/issues/62) and the [upstream Auth0 change](https://github.com/audiconnect/audi_connect_ha/pull/905). Their Home Assistant callback instructions do not apply to this CLI.
 
+### What the endpoint evidence establishes
+
+The [community inventory for #62](https://github.com/John6810/myaudi-api/issues/62#issuecomment-6439420736)
+distinguishes 57 observed routes from 62 static candidates. Neither static
+references nor a successful native-app request establish permission for another
+client. Do not copy mobile credentials or replay captured traffic.
+
+| Surface | Conclusion for this client |
+|---|---|
+| Vehicle list | GraphQL can return usable inventory alongside missing metadata. Listing is not proof of status access. |
+| Selective status | HTTP 207 can carry partial results. Use the available domains; a missing warning report is unknown, not zero. No separate lamp request. |
+| Lock and unlock | Auth0 selects the CARIAD access routes rather than MBB. Existing S-PIN requirements still apply. A transport acknowledgement is not proof of physical completion. |
+| Climate and auxiliary heating | Simulated requests verify bearer selection and a single dispatch, not vehicle support, entitlement or outcome. |
+| Honk and flash | A native-app observation is insufficient to add or test a new physical command. No new action is exposed. |
+
+The [offline routing tests](../tests/test_auth0_session.py) cover all six existing
+actions with a simulated Auth0 session even when the legacy API level is configured.
+Never repeat an ambiguous command to obtain confirmation.
+
 ## Legacy flows
 
 The legacy password and device paths use market configuration and OpenID discovery. [Region selection](../audi_connect/oauth.py) uses the password path for US, CA and CN and the device grant elsewhere. These paths converge at step 10. A legacy device grant may be refused even with valid credentials.

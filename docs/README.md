@@ -1,5 +1,6 @@
 # myaudi-api — Technical Documentation
 
+| [home-assistant.md](home-assistant.md) | Warning lights from existing command-line or REST data. |
 This directory contains in-depth technical reference. For project overview and quickstart, see the [main README](../README.md).
 
 Start with [project status and handoff](project-status.md), [passive triage](runbook.md) and [image rollback](rollback.md).

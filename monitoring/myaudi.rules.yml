@@ -1,0 +1,25 @@
+groups:
+  - name: myaudi.passive
+    rules:
+      - alert: MyAudiAccessExpiryNear
+        expr: audi_auth0_access_expires_seconds < 300 and audi_auth0_access_expires_seconds > 0
+        for: 1m
+        labels: {severity: info}
+        annotations:
+          summary: "Auth0 access expires soon; idle sessions refresh on demand. Do not force a read."
+      - alert: MyAudiAuthenticationSuspended
+        expr: audi_auth_blocked == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Automatic authentication suspended. Preserve the current session and review sanitized evidence."
+      - alert: MyAudiUpstreamThrottled
+        expr: audi_upstream_backoff_seconds > 0 or max without(status) (audi_upstream_last_denial_timestamp_seconds{status="429"}) > time() - 900
+        labels: {severity: warning}
+        annotations:
+          summary: "Audi throttling detected. Respect backoff; do not retry."
+      - alert: MyAudiUpstreamDenied
+        expr: audi_upstream_last_denial_timestamp_seconds{status=~"401|403"} > time() - 900
+        labels: {severity: warning}
+        annotations:
+          summary: "Review upstream authentication and feature entitlement. A denied feature need not imply session loss."
