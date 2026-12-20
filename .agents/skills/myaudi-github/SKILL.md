@@ -3,7 +3,7 @@ name: myaudi-github
 description: Conduire une modification myAudi jusqu’à la PR et au suivi CI, ou jusqu’à la livraison DEV demandée. Utiliser aussi pour reprendre une PR existante. Un audit seul reste en lecture seule.
 ---
 
-Appliquer AGENTS.md. Une seule session principale écrit dans Git et GitHub. Les spécialistes restent dans leur périmètre et transmettent les résultats sans arrêter le travail pour une validation intermédiaire.
+Appliquer AGENTS.md. Une seule session principale écrit dans Git et GitHub. Appliquer la sélection des rôles d’AGENTS.md. Réutiliser les contrôles déjà réussis sur le même état du code et du venv, sans sauter la CI du SHA courant.
 
 ## Déterminer la portée
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "myAudi Home Assistant"
+  short_description: "Vérifier hors ligne les capteurs et voyants myAudi"
+  default_prompt: "Utilise $myaudi-home-assistant pour vérifier le capteur demandé sur des données fictives uniquement."
