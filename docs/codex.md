@@ -13,6 +13,8 @@ Indiquer le résultat voulu dès le départ. La [procédure GitHub](../.agents/s
 | « Corrige et ouvre une PR » | PR ouverte, contrôles vérifiés |
 | « Corrige et livre en DEV » | Fusion protégée et vérification du pipeline DEV si tous les contrôles passent |
 
+Après fusion, GitHub supprime automatiquement la branche source éligible. Pendant une livraison, la session principale revient sur main en avance rapide et retire la branche locale temporaire selon les [contrôles de nettoyage](../.agents/skills/myaudi-github/SKILL.md#nettoyage-après-fusion). Une fusion effectuée ailleurs ne lance aucun processus sur le PC. En présence de travail local ou d’un doute sur le commit intégré, la session conserve la branche et explique pourquoi.
+
 L’accès au compte Audi et les opérations de production restent des décisions séparées.
 
 ## Sélection des rôles

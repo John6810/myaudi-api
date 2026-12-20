@@ -16,7 +16,7 @@ Lis les modules concernés et leurs tests avant de modifier le code. Respecte as
 
 - Utilise uniquement des données fictives et des appels simulés. Ne démarre pas le serveur, le watcher ou la CLI connectée pendant les tests. Aucune action sur un véhicule ni requête Audi réelle pendant le développement.
 - Ne lis, ne modifie et ne publie jamais les fichiers .env privés ni les caches de jetons. Utilise .env.example. Masque identifiants, VIN, coordonnées, clés, S-PIN et jetons dans les sorties.
-- Une livraison DEV inclut uniquement la publication DEV normale prévue par la CI. Toute publication supplémentaire, opération Git destructive ou intervention de production nécessite une demande explicite distincte. Préparer une version ne permet pas de la déployer.
+- Une livraison DEV inclut uniquement la publication DEV normale prévue par la CI. Le nettoyage ciblé après fusion décrit ci-dessous fait partie de la livraison. Toute autre opération Git destructive, publication supplémentaire ou intervention de production nécessite une demande explicite distincte. Préparer une version ne permet pas de la déployer.
 - Utilise Python 3.12 comme la CI. Tests locaux uniquement via `python -I -S scripts/offline/run.py target` ou `full` dans le venv du projet (docs/codex.md). Si le contrôle échoue, arrêter sans lancer pytest directement. Pour les changements Python, exécute target puis full. Signale les échecs et les vérifications non exécutées. Voir docs/codex.md pour l'installation.
 
 ## Sélection automatique des spécialistes
@@ -36,6 +36,7 @@ Pour une livraison ou une intervention GitHub, la session principale suit la [pr
 - Une demande de lecture ou de préparation locale reste dans cette limite.
 - Pour une modification à soumettre, mener le travail jusqu’à la PR et au suivi CI. Une PR seule reste ouverte.
 - « Livre en DEV » inclut la PR, la revue, la correction des échecs, la fusion squash sous protections et le contrôle de la publication DEV. Une restriction explicite comme « sans fusion » reste prioritaire.
+- Après chaque fusion autorisée dans main, la session principale applique automatiquement la section « Nettoyage après fusion » de myaudi-github, sans nouvelle confirmation. Revenir sur main à jour et retirer uniquement la branche temporaire de la PR fusionnée après vérification. Préserver toute branche modifiée, partagée, protégée ou ambiguë et signaler la raison.
 - La session principale coordonne Git et GitHub. Les spécialistes exécutent leurs tâches et restituent leurs constats. Aucun contournement des règles GitHub, aucune action PROD ou Audi implicite.
 
 ## Reprise dans VS Code
