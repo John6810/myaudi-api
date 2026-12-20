@@ -50,6 +50,12 @@ The server exclusively creates an empty `/data/.myaudi-startup-probe.used` marke
 
 During the entire probe, liveness stays available, readiness and authorized business routes return 503, and Argo CD may report an unhealthy rollout. Use existing sanitized logs to distinguish completion, failure and refusal. Do not restart, clear the marker, roll back credentials or retry. Normal promotions refuse a manifest containing the flag. Leaving probe mode requires a separately reviewed GitOps change and new authorization for normal traffic, including any restart or rollback.
 
+### Temporary directory ownership repair for the guarded probe
+
+The existing CSI volume root was observed as UID 0, GID 1000, mode 2775. Removing `fsGroup` prevents further group permission changes but does not restore ownership. For this migration only, [the validator](../scripts/check_deployment.py) recognizes one exact non-restartable init container with the pinned probe image and the isolated [directory-only command](../scripts/volume_owner.py). No service account token, secret imports, application startup or network calls in that command. UID 0 retains only CHOWN and uses a read-only root filesystem. The API itself stays UID 1000.
+
+The init command checks the mount, restricts the directory to 0700, then transfers it to 1000:1000 using the same descriptor. It never enumerates children or changes files. A partially completed chmod is recoverable; an already private directory is left alone. Unexpected ownership or permissions stop startup. Preserve the same PVC and do not restore group access. Remove the temporary init container on a separately authorized exit from probe mode, without reverting the directory permissions.
+
 ### Verify a DEV publication
 
 Enabling DEV does not replay a previous push. After the next merge, open **DEV - tests and candidate** in GitHub Actions and select the push to `main` for the merged commit.
