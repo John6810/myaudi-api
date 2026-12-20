@@ -19,15 +19,51 @@ Les rôles de [.codex/agents](../.codex/agents) sont des sous-agents que Codex p
 | `$myaudi-security-check` | Revue défensive du diff |
 | `$myaudi-release-prep` | Vérifications avant publication |
 
-## Tests locaux sous PowerShell
+## Reprendre une session
 
-Avec Python 3.12 et le lanceur Windows disponibles, depuis la racine du dépôt, crée l'environnement une fois puis sélectionne son interpréteur dans VS Code.
+Commencer par [l’état du projet](project-status.md). Dans PowerShell :
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip install pytest pytest-asyncio aioresponses httpx pytest-cov
-.\.venv\Scripts\python.exe -m pytest tests/ -q --tb=short
+git status --short --branch
+git worktree list
+git stash list --format="%h %gd"
+git branch -avv --format="%(refname:short) %(objectname:short) %(upstream:track)"
+git fetch origin
+git rev-list --left-right --count main...origin/main
+git rev-parse --git-common-dir
 ```
 
-Les consignes de [AGENTS.md](../AGENTS.md) guident les agents. Elles ne bloquent pas techniquement l'accès aux fichiers privés ou au réseau. Vérifie les permissions de la session et utilise un environnement sans identifiants réels pour les tests. La publication sur main déclenche la CI.
+Les deux nombres comptent les commits propres à main puis à origin/main. Vérifier le distant sans exposer d’identifiants. Le répertoire commun Git peut contenir une note privée locale nommée `myaudi-private.md` : jamais dans un patch, une image ou un rapport public. Elle ne suit pas un nouveau clone. Ne pas confondre historique et autorisation.
+
+| Rôle exact | Responsabilité |
+| --- | --- |
+| architect | Dépendances et plan en lecture seule |
+| audi_expert | Variantes véhicule, régions, OAuth et Auth0 |
+| backend | Python, asyncio, CLI et FastAPI |
+| security | Confidentialité, journaux et commandes |
+| tester | Régressions sur simulations |
+| reviewer | Diff complet, risques et verdict |
+| documentation | Guides, exemples et changelog |
+| devops | Images, CI, promotion GitOps, Kubernetes et Argo CD |
+
+Sur demande de délégation, répartir les fichiers sans chevauchement, rappeler les restrictions Audi et travailler par vagues selon les places disponibles. Les rôles ne sont pas un pare-feu.
+
+## Tests locaux sous PowerShell
+
+Utiliser Python 3.12. La [CI](../.github/workflows/ci.yml) prépare les dépendances sans code applicatif, installe le verrou Linux avec hachages puis contraint les outils de développement. Sur Windows, utiliser [requirements-dev.txt](../requirements-dev.txt) pour un environnement dédié déjà préparé ; le verrou de production ne décrit pas tout l’environnement de test.
+
+Avant toute collecte, vérifier l’isolation du processus (sorties interdites, boucle locale seule) ou du conteneur (`--network none`, sans montage privé). Utiliser une copie propre, un HOME temporaire vide, aucune variable réelle, aucun cache partagé et uniquement des simulations. [conftest.py](../tests/conftest.py) neutralise dotenv, les variables AUDI_*, le DNS et les connexions non locales ; ce filet Python ne remplace pas l’isolation externe. Sans preuve, ne pas lancer pytest.
+
+Dans l’environnement isolé activé, depuis la racine :
+
+```powershell
+python --version
+python -m pip check
+python -m pytest tests/test_auth0_session.py tests/test_browser_login.py -q --tb=short
+python -m pytest tests/ -q --tb=short
+python -m ruff check --no-cache --select E9,F63,F7,F82 audi_connect main.py server.py ha_sensor.py scripts tests
+git diff --check
+git status --short
+```
+
+Adapter les tests ciblés au changement. Pour la couverture CI, inclure audi_connect, main et server (seuil 90 %). Examiner aussi les fichiers non suivis, absents du diff. Distinguer contrôles locaux exécutés, résultats GitHub et vérifications non faites.

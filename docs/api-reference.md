@@ -27,7 +27,7 @@ curl http://localhost:8000/health
 
 - Auth: public.
 - Rate limit: none.
-- Returns 200 with `{"status": "ready"}` when authenticated to Audi Connect, else **503** with `{"detail": "Not authenticated to Audi Connect"}`. Use this for kubelet readiness.
+- Returns 200 when authenticated and not cooling down; otherwise 503. This passive probe never initiates login.
 
 ### `GET /metrics`
 
@@ -52,6 +52,8 @@ The default data TTL is four hours (`AUDI_CACHE_TTL` in seconds), separate from 
 For fleet reads, a partial response can include `unavailable` listing the vehicles whose requested data could not be served. With no usable result for the requested vehicles, expect HTTP 503. Check the returned data, not just the HTTP status.
 
 ### `GET /status`
+
+`warning_lights` comes from existing status data, never a separate request. Preserve `available`, `count`, `items` and `captured_at`; unavailable is not zero.
 
 - Auth: `X-API-Key`.
 - Rate limit: 30/min.
@@ -101,7 +103,7 @@ Windows and sunroof do not affect `state` or whether the vehicle can accept a lo
 
 Home Assistant uses structured access telemetry. Action confirmations require fresh evidence from the relevant domain, not the legacy summary.
 
-Cold reads: position and last parking request GPS only; brief, watcher and Home Assistant request status and GPS; full status and confirmed REST actions also request both trip histories. Fresh domains are reused independently. Failed trip reads clear the previous trip and back off for 15 minutes; a 403 suppresses that vehicle’s affected history for 24 hours or until its client is recreated.
+Cold reads: position and last parking request GPS only; brief, watcher and Home Assistant request status and GPS; full status and confirmed REST actions also request both trip histories where supported. Auth0 skips MBB trips. Fresh domains are reused independently. Failed trip reads clear the previous trip and back off for 15 minutes; a 403 suppresses that vehicle’s affected history for 24 hours or until its client is recreated.
 
 ### `GET /brief`
 
@@ -205,10 +207,13 @@ A usable observation needs a timezone-aware capture time after dispatch and afte
 
 ## CLI commands
 
+Live examples are not offline checks. Follow [agent restrictions](../AGENTS.md); never pass credentials in shell arguments.
+
 Entry point: `python main.py [global flags] <command> [command flags]`. Only `-v/--verbose` is accepted on either side of the subcommand. Global flags: `-u/--username`, `-p/--password`, `-c/--country`, `--spin`, `--api-level`, `--vin`, `-v/--verbose`. Default values are read from environment variables (`AUDI_USERNAME`, `AUDI_PASSWORD`, etc.) — the `.env` file is loaded automatically via `python-dotenv`.
 
 | Command | Args | Description |
 |---|---|---|
+| `login` | `--no-browser`, `--bind-loopback`, `--read-once` | Explicit [Auth0 browser login](oauth-flow.md). Optional read requires its own traffic budget. |
 | `setup` | — | Interactive setup; writes `.env`. Password and S-PIN read via `getpass` (no terminal echo). |
 | `status` | `--brief` | Show full vehicle status, or only `locked`/`position`/`range`/`battery` with `--brief`. |
 | `position` | `--open-maps` | Print GPS position; with `--open-maps`, open Google Maps in the default browser. |
