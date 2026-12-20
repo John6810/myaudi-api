@@ -30,7 +30,7 @@ Defined in `server.py` (lines 164–186):
 | Endpoint | Semantics |
 |---|---|
 | `GET /health` | Liveness. Returns 200 with `{"status": "ok"\|"degraded", "authenticated": bool, "vehicles": [], "cache_ttl": int, "cache_age": int\|null, "timestamp": iso8601}`. The legacy array is always empty; inventory requires authenticated `/vehicles`. **200** within the 60/min limit while the process is alive — Audi being unreachable is `degraded`, not unhealthy. Kubelet must use this for `livenessProbe`. |
-| `GET /ready` | Readiness. **503** with `{"detail": "Not authenticated to Audi Connect"}` until the first successful `ensure_auth()` populates the auth context. Kubelet uses this for `readinessProbe` so traffic is held off the pod until OAuth has completed. |
+| `GET /ready` | Passive readiness: 503 without authentication or during authentication backoff, otherwise 200. A strict Auth0 block does not expire on a timer. See [session decisions](auth-lifecycle.md). |
 
 ## Request-ID middleware
 
@@ -63,7 +63,7 @@ Vehicle identifiers, names, locations, raw errors and webhook URLs are omitted f
 
 - **Auth health** — single-stat or graph of:
   - `sum(rate(audi_auth_refresh_total{result="refresh_success"}[1h])) / sum(rate(audi_auth_refresh_total[1h]))` — should sit near 1.0 in steady state.
-  - Alert below 0.7 over 6h: refresh tokens are being rejected, the upstream password may have been rotated.
+  - Alert below 0.7 over 6h: inspect sanitized failure classes and session mode; this ratio alone does not establish rejection.
 - **Audi rate-limit headroom** — `sum(rate(audi_backend_request_duration_seconds_count[1h]))` should stay well under 6/h. Approaches the limit only on action storms or watcher misconfiguration.
 - **Cache efficacy** — `sum(rate(audi_cache_operation_total{operation="hit"}[1h])) / sum(rate(audi_cache_operation_total{operation=~"hit|miss"}[1h]))`. With the 4h cache TTL and a single user, this should run >0.9.
 - **Action mix** — stacked graph of `sum by (action, result) (rate(audi_action_total[24h]))` to spot unexpected `failure` spikes.

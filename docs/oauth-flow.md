@@ -2,7 +2,7 @@
 
 ## Interactive Auth0 sign-in for Europe and Canada
 
-Only run `python main.py -c BE login` when live access is intended. Replace BE with your country. Use a private terminal on the browser host. The CLI obtains market configuration, prepares a PKCE challenge and opens the browser. The callback at `http://localhost:8080/myaudi-callback` checks the state and accepts one code within ten minutes. The CLI exchanges it once and saves the session atomically before fetching the vehicle list. An inventory failure can therefore occur after a successful sign-in. Check the session before retrying.
+All live flows below require explicit operation-specific approval under [AGENTS.md](../AGENTS.md), including discovery, polling and any optional reads. Only run `python main.py -c BE login` when live access is intended. Replace BE with your country. Use a private terminal on the browser host. The CLI obtains market configuration, prepares a PKCE challenge and opens the browser. The callback at `http://localhost:8080/myaudi-callback` checks the state and accepts one code within ten minutes. The CLI exchanges it once and saves the session atomically before fetching the vehicle list. An inventory failure can therefore occur after a successful sign-in. Stop and review sanitized evidence; never open the session file or retry automatically.
 
 Use `--no-browser` to show the private link in an interactive terminal or `--bind-loopback ::1` for IPv6. The default listener uses 127.0.0.1. Never forward the port or share URLs. The optional `--read-once` requests vehicle status for one vehicle after login. Select it with `--vin` before the subcommand when needed.
 
@@ -13,6 +13,8 @@ The CLI stores the session under `~/.audi_connect_tokens.json`. Without username
 The legacy password and device paths use market configuration and OpenID discovery. [Region selection](../audi_connect/oauth.py) uses the password path for US, CA and CN and the device grant elsewhere. These paths converge at step 10. A legacy device grant may be refused even with valid credentials.
 
 ## Device authorization (Europe)
+
+Legacy only; not an Auth0 recovery procedure.
 
 1. **D1:** request a device code and a user-facing approval link. Follow the CLI prompt in a private, unrecorded terminal. The server and library log only a generic warning; they cannot be used to retrieve the link or code. Sign in through your browser and approve the request before the indicated deadline. Do not share the link, user code or logs.
 2. **D2:** poll the token endpoint at the issuer’s interval. A `slow_down` response increases the interval. The deadline includes time spent presenting the prompt. Denial or expiration ends the attempt without a password fallback.
