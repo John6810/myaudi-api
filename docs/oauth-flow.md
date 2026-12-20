@@ -8,6 +8,16 @@ Use `--no-browser` to show the private link in an interactive terminal or `--bin
 
 The CLI stores the session under `~/.audi_connect_tokens.json`. Without username/password, supported markets require that saved Auth0 session for ordinary commands. Set `AUDI_AUTH0_ONLY=1` to enforce the same rule with legacy credentials present. Server startup never launches the interactive receiver. Keep the server volume separate from local tests and avoid simultaneous writers.
 
+### Recovering from a legacy rejection (Germany example)
+
+If device authorization returns `unauthorized_client` before an approval link appears, the issuer refused the client, not the user's password. Forcing the password flow can instead fail with `invalid assertion headers` at token exchange. Do not retry either path, change the S-PIN or copy tokens from a phone.
+
+1. Keep any working session. Do not overwrite an existing configuration just to switch modes. For a fresh installation, offline `setup` defaults to browser sign-in in DE, writes `AUDI_AUTH0_ONLY=1` and does not ask for the account password. It does not sign in.
+2. Only if a new session is needed and live access is authorized, use `python main.py -c DE login` on a trusted computer with a local browser. For a headless Raspberry Pi or Docker host, the browser and CLI must still run on the same machine. Do not expose the callback port. Follow the private provisioning guidance below.
+3. Use `AUDI_AUTH0_ONLY=1` on the consuming CLI, server or command-line sensor to prevent legacy fallback. A missing session then fails without starting device authorization. Inventory success does not prove status, future renewal or remote command support. Auth0 does not provide legacy MBB trips.
+
+See [issue #62](https://github.com/John6810/myaudi-api/issues/62) and the [upstream Auth0 change](https://github.com/audiconnect/audi_connect_ha/pull/905). Their Home Assistant callback instructions do not apply to this CLI.
+
 ## Legacy flows
 
 The legacy password and device paths use market configuration and OpenID discovery. [Region selection](../audi_connect/oauth.py) uses the password path for US, CA and CN and the device grant elsewhere. These paths converge at step 10. A legacy device grant may be refused even with valid credentials.

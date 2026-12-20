@@ -214,7 +214,7 @@ Entry point: `python main.py [global flags] <command> [command flags]`. Only `-v
 | Command | Args | Description |
 |---|---|---|
 | `login` | `--no-browser`, `--bind-loopback`, `--read-once` | Explicit [Auth0 browser login](oauth-flow.md). Optional read requires its own traffic budget. |
-| `setup` | — | Interactive setup; writes `.env`. Password and S-PIN read via `getpass` (no terminal echo). |
+| `setup` | — | Offline configuration; writes `.env`. Defaults to Auth0 outside US/CN, without collecting account credentials. Legacy password and optional S-PIN prompts use `getpass`. |
 | `status` | `--brief` | Show full vehicle status, or only `locked`/`position`/`range`/`battery` with `--brief`. |
 | `position` | `--open-maps` | Print GPS position; with `--open-maps`, open Google Maps in the default browser. |
 | `lock` | `--confirm` | Lock the vehicle (requires S-PIN). With `--confirm`, wait 5 s and re-fetch state. |

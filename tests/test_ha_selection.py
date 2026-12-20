@@ -55,9 +55,15 @@ def test_sensor_selects_one_vehicle(fleet, monkeypatch, capsys, configured, reve
             assert not car._auth.method_calls
 
 
-def test_empty_fleet_preserves_empty_json(fleet, capsys):
+@pytest.mark.parametrize("flag, strict", [(None, False), ("0", False), ("1", True)])
+def test_empty_fleet_preserves_empty_json(fleet, capsys, monkeypatch, flag, strict):
+    if flag is None:
+        monkeypatch.delenv("AUDI_AUTH0_ONLY", raising=False)
+    else:
+        monkeypatch.setenv("AUDI_AUTH0_ONLY", flag)
     fleet.clear()
     ha_sensor.main()
+    assert ha_sensor.connect_and_get_vehicles.await_args.kwargs["auth0_only"] is strict
     assert json.loads(capsys.readouterr().out) == {}
 
 

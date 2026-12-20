@@ -1,4 +1,4 @@
-"""Offline tests for the authorization-code flow used by US, CA and CN."""
+"""Offline tests for legacy password login, including the forced EU refusal."""
 
 import base64
 import hashlib
@@ -10,7 +10,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from audi_connect.api import AudiAPI
-from audi_connect.exceptions import AuthenticationError, RequestTimeoutError
+from audi_connect.exceptions import AssertionRejected, AuthenticationError, RequestTimeoutError
 from audi_connect.oauth import AudiOAuth
 
 IDP = "https://identity.example.invalid"
@@ -100,6 +100,25 @@ async def test_failed_exchange_does_not_finalize(exchange, error):
     oauth, api = password_flow("CA", "fr", PASSWORD, exchange)
     with pytest.raises(error):
         await oauth.login("demo@example.invalid", "demo-password")
+    assert api.request.await_args.args[:2] == ("POST", f"{IDP}/token")
+    oauth._finalize_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, expected", [
+    (json.dumps({"error": "invalid assertion headers", "trace": "private-marker"}), AssertionRejected),
+    (json.dumps({"error": "invalid_grant", "error_description": "invalid assertion headers private-marker"}),
+     AuthenticationError),
+    ("<html>private-marker</html>", AuthenticationError),
+    ("null", AuthenticationError),
+], ids=["eu-assertion-refused", "other-grant-error", "non-json", "null"])
+async def test_forced_eu_exchange_refusal_is_private(body, expected, caplog):
+    oauth, api = password_flow("DE", "de", PASSWORD, response(body))
+    with pytest.raises(AuthenticationError) as exc:
+        await oauth.login("demo@example.invalid", "demo-password")
+    assert type(exc.value) is expected
+    assert "private-marker" not in str(exc.value) + caplog.text
+    assert api.request.await_count == 10
     assert api.request.await_args.args[:2] == ("POST", f"{IDP}/token")
     oauth._finalize_session.assert_not_awaited()
 

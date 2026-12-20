@@ -27,6 +27,7 @@ async def get_vehicle_data() -> dict:
             spin=os.getenv("AUDI_SPIN"),
             api_level=int(os.getenv("AUDI_API_LEVEL", "1")),
             quiet=True,
+            auth0_only=os.getenv("AUDI_AUTH0_ONLY") == "1",
         )
 
         target = os.getenv("AUDI_DEFAULT_VIN", "").strip().upper()
